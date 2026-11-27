@@ -7,6 +7,8 @@ const Answer = require("./answer");
 const Round = require("./round");
 const OptimalAnswer = require("./optimal_answer");
 const Group = require("./group");
+const QuestionBank = require("./question_bank");
+const RoundPool = require("./round_pool");
 
 // Groups (schools). Deleting a group orphans its accounts and matches back to
 // "no group" rather than deleting them -- the accounts are real teams.
@@ -64,6 +66,29 @@ Match.belongsTo(Round, {
     name: "round_id",
     allowNull: false,
   },
+  onDelete: "cascade",
+});
+
+// The draw of a round (lib/draw.js). Deleting the round or the team drops
+// its draw rows with it -- they mean nothing on their own.
+Round.hasMany(RoundPool, {
+  as: "pools",
+  foreignKey: { name: "round_id", allowNull: false },
+  onDelete: "cascade",
+});
+RoundPool.belongsTo(Round, {
+  as: "round",
+  foreignKey: { name: "round_id", allowNull: false },
+  onDelete: "cascade",
+});
+Team.hasMany(RoundPool, {
+  as: "pools",
+  foreignKey: { name: "team_id", allowNull: false },
+  onDelete: "cascade",
+});
+RoundPool.belongsTo(Team, {
+  as: "team",
+  foreignKey: { name: "team_id", allowNull: false },
   onDelete: "cascade",
 });
 
@@ -193,6 +218,12 @@ const ADDED_COLUMNS = [
   "ALTER TABLE `team` ADD COLUMN `group_id` INT NULL",
   "ALTER TABLE `team` ADD COLUMN `group_role` VARCHAR(16) NOT NULL DEFAULT 'member'",
   "ALTER TABLE `match` ADD COLUMN `group_id` INT NULL",
+  // Draw / pools (2026-11-27). `question_bank` and `round_pool` are new tables
+  // that sync() creates; these are the columns on existing tables. `pool` is
+  // the draw label a match was created for ("A"), `draw_meta` the JSON record
+  // of how the round was drawn (seed, settings, when).
+  "ALTER TABLE `match` ADD COLUMN `pool` VARCHAR(16) NULL",
+  "ALTER TABLE `round` ADD COLUMN `draw_meta` TEXT NULL",
 ];
 
 const migrated = sequelize.sync().then(async () => {
@@ -220,4 +251,6 @@ module.exports = {
   Answer,
   OptimalAnswer,
   Group,
+  QuestionBank,
+  RoundPool,
 };

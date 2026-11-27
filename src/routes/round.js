@@ -10,6 +10,13 @@ const {
   getRoundHexudonSummary,
   exportRoundHexudonSummary,
 } = require("../controllers/hexudonSummary");
+const {
+  createPoolMatches,
+  deleteDraw,
+  getDraw,
+  previewDraw,
+  saveDraw,
+} = require("../controllers/draw");
 const { requireAdmin, requireStaff } = require("../middleware/authenticate");
 
 const router = Router();
@@ -29,5 +36,10 @@ router
 router.all("*", requireAdmin);
 router.route("/").post(createRound);
 router.route("/:id").put(updateRound).delete(removeRound);
+
+// The draw ("bốc thăm chia bảng") -- controllers/draw.js.
+router.route("/:id/draw").get(getDraw).put(saveDraw).delete(deleteDraw);
+router.route("/:id/draw/preview").post(previewDraw);
+router.route("/:id/draw/matches").post(createPoolMatches);
 
 module.exports = router;

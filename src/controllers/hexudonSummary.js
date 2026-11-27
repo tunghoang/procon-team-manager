@@ -1,7 +1,7 @@
 const got = require("got");
 const XLSX = require("xlsx");
 
-const { Match, Question, Round, Team } = require("../models");
+const { Match, Question, Round, RoundPool, Team } = require("../models");
 const { getServiceApi, serviceAdminToken } = require("../lib/common");
 const { buildRoundSummary } = require("../lib/hexudonSummary");
 const { managerGroupId, canManageMatch } = require("../lib/scope");
@@ -84,6 +84,7 @@ const skippedRow = (match, question, reason) => ({
   // rows the same way it groups the scored ones, instead of matching on names.
   match_id: match.id,
   match_name: match.name,
+  match_pool: match.pool ?? null,
   question_order: question.order ?? 0,
   reason,
 });
@@ -123,6 +124,9 @@ const scoreQuestions = async (pairs) => {
         question_name: question.name,
         match_id: match.id,
         match_name: match.name,
+        // The draw pool this match was created for (controllers/draw.js), or
+        // null. The UI groups the question under it.
+        match_pool: match.pool ?? null,
         // Lets the UI number a match's questions when their names carry no
         // <round>.<group>.<match> tag (procon-react utils/group-standings.js).
         question_order: question.order ?? 0,
@@ -169,6 +173,37 @@ const scoreQuestions = async (pairs) => {
   return { scored, skipped };
 };
 
+/**
+ * The stored draw of a round as [{pool, team_ids, teams: [{team_id, team_name}]}],
+ * pools in label order, teams in draw order. Empty when the round was never
+ * drawn. Names travel with it because a drawn team may not be on any match
+ * roster yet, and the standings still list it (with nothing scored).
+ */
+const poolsOf = async (roundId) => {
+  const rows = await RoundPool.findAll({
+    where: { round_id: roundId },
+    attributes: ["pool", "team_id", "slot"],
+    include: [{ model: Team, as: "team", attributes: ["id", "name"] }],
+    order: [
+      ["pool", "ASC"],
+      ["slot", "ASC"],
+    ],
+  });
+  const pools = new Map();
+  for (const row of rows) {
+    if (!pools.has(row.pool)) {
+      pools.set(row.pool, { pool: row.pool, team_ids: [], teams: [] });
+    }
+    const pool = pools.get(row.pool);
+    pool.team_ids.push(String(row.team_id));
+    pool.teams.push({
+      team_id: String(row.team_id),
+      team_name: row.team?.name ?? `#${row.team_id}`,
+    });
+  }
+  return [...pools.values()];
+};
+
 const rosterOf = (matches) => {
   const teamsById = new Map();
   for (const match of matches) {
@@ -204,6 +239,10 @@ const fetchRoundSummary = async (roundId, groupId = null) => {
   return {
     round: { id: round.id, name: round.name },
     group_id: groupId,
+    // The round's draw: one table per pool in the UI. Only on the organiser's
+    // (whole-round) view -- a manager's view is narrowed to its own group's
+    // matches, which the organiser's draw does not describe.
+    pools: groupId == null ? await poolsOf(round.id) : [],
     scoring: SCORING_NOTE,
     matches: summary.matches,
     teams: summary.teams,

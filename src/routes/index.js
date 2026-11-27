@@ -6,4 +6,5 @@ module.exports = {
   "/question": require("./question"),
   "/answer": require("./answer"),
   "/group": require("./group"),
+  "/bank": require("./bank"),
 };

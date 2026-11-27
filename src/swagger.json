@@ -976,6 +976,727 @@
           }
         }
       }
+    },
+    "/bank": {
+      "get": {
+        "summary": "List stored boards, newest first (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "difficulty",
+            "in": "query",
+            "type": "string"
+          },
+          {
+            "name": "unused",
+            "in": "query",
+            "type": "string",
+            "description": "1 = only boards never used"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "data": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/BankBoard"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/bank/stats": {
+      "get": {
+        "summary": "Board counts per difficulty: {difficulty: {total, unused}} (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/bank/generate": {
+      "post": {
+        "summary": "Generate boards in bulk into the bank (SUPERADMIN ONLY)",
+        "description": "Calls the engine's /game/generate `count` times with the service token and stores every board. NOT all-or-nothing: a board the generator gives up on is listed under `failed` and the rest are kept (207). With `seed`, board i uses seed + i.",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "difficulty"
+              ],
+              "properties": {
+                "difficulty": {
+                  "type": "string",
+                  "enum": [
+                    "easy",
+                    "medium",
+                    "hard",
+                    "very_hard"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100,
+                  "default": 1
+                },
+                "seed": {
+                  "type": "integer",
+                  "description": "Base seed (optional)"
+                },
+                "name_prefix": {
+                  "type": "string",
+                  "description": "Labels the boards prefix1, prefix2, ..."
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "All generated",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "created_count": {
+                  "type": "integer"
+                },
+                "created": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/BankBoard"
+                  }
+                },
+                "failed": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "207": {
+            "description": "Some generated, some failed (see `failed`)"
+          },
+          "400": {
+            "description": "Bad difficulty/count/seed"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          },
+          "502": {
+            "description": "Nothing generated (engine unreachable or refusing)"
+          }
+        }
+      }
+    },
+    "/bank/import": {
+      "post": {
+        "summary": "Import boards from JSON (SUPERADMIN ONLY)",
+        "description": "Body: {boards: [...], difficulty?, note?} or a bare array. Each entry is a /game/init payload (e.g. from `python map_gen.py`) or {name?, difficulty?, seed?, note?, board}. All-or-nothing: one malformed entry stores nothing.",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "boards"
+              ],
+              "properties": {
+                "boards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "difficulty": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Imported"
+          },
+          "400": {
+            "description": "A malformed entry (named)"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/bank/bulk-delete": {
+      "post": {
+        "summary": "Delete several boards (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "ids"
+              ],
+              "properties": {
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "ids missing"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/bank/{id}": {
+      "get": {
+        "summary": "One board, with the board itself (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Bank board id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully",
+            "schema": {
+              "$ref": "#/definitions/BankBoard"
+            }
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      },
+      "put": {
+        "summary": "Relabel a board: {name?, note?, difficulty?}; the board is immutable (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Bank board id"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                },
+                "difficulty": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated"
+          },
+          "400": {
+            "description": "Tried to change the board"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a board; questions already created from it are unaffected (SUPERADMIN ONLY)",
+        "tags": [
+          "Question bank"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Bank board id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/question/from-bank": {
+      "post": {
+        "summary": "Create a match's questions from bank boards (SUPERADMIN ONLY)",
+        "description": "Picks `bank_ids` (in that order) or `count` boards of `difficulty` (unused first, oldest first), names them name_prefix + (name_start, name_start+1, ...) unless `names` is given, and schedules them back to back: each agent-kind window opens `gap_seconds` after the previous game's last day. Creation is POST /question/bulk-create's all-or-nothing path; boards are marked used only on success.",
+        "tags": [
+          "Question"
+        ],
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "match_id",
+                "startsAt"
+              ],
+              "properties": {
+                "match_id": {
+                  "type": "integer"
+                },
+                "bank_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "difficulty": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "name_prefix": {
+                  "type": "string",
+                  "example": "1.A."
+                },
+                "name_start": {
+                  "type": "integer",
+                  "default": 1
+                },
+                "names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "startsAt": {
+                  "type": "integer",
+                  "description": "Epoch seconds: Day 1 of the first question"
+                },
+                "gap_seconds": {
+                  "type": "integer",
+                  "default": 0
+                },
+                "selection_seconds": {
+                  "type": "integer",
+                  "description": "Overrides every board's agent-kind window"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created; also carries bank_ids and schedule [{question_id, name, bank_id, startsAt}]"
+          },
+          "400": {
+            "description": "Bad input, not enough boards, or a refused board (bulk-create's message)"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/round/{id}/draw": {
+      "get": {
+        "summary": "The round's stored draw (SUPERADMIN ONLY)",
+        "tags": [
+          "Draw"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Round id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully",
+            "schema": {
+              "$ref": "#/definitions/RoundDraw"
+            }
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Round not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      },
+      "put": {
+        "summary": "Store a draw (replaces the previous one) (SUPERADMIN ONLY)",
+        "tags": [
+          "Draw"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Round id"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "pools"
+              ],
+              "properties": {
+                "pools": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "pool": {
+                        "type": "string",
+                        "example": "A"
+                      },
+                      "team_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      },
+                      "seeded_ids": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                },
+                "meta": {
+                  "type": "object",
+                  "description": "The preview's {seed, spread_schools, seeded_team_ids}, plus edited: true after a hand edit"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored",
+            "schema": {
+              "$ref": "#/definitions/RoundDraw"
+            }
+          },
+          "400": {
+            "description": "Bad layout / staff account"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Round or team not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Forget the round's draw; pool matches are left alone (SUPERADMIN ONLY)",
+        "tags": [
+          "Draw"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Round id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Round not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/round/{id}/draw/preview": {
+      "post": {
+        "summary": "Draw the teams into pools without storing anything (SUPERADMIN ONLY)",
+        "description": "Seeded and deterministic (lib/draw.js): pool sizes differ by at most one, seeded teams are spread one per pool first, and with spread_schools teams of the same school (group) are kept apart where possible. Without `seed` the server picks one and returns it.",
+        "tags": [
+          "Draw"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Round id"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "team_ids",
+                "pool_count"
+              ],
+              "properties": {
+                "team_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "pool_count": {
+                  "type": "integer"
+                },
+                "seed": {
+                  "type": "integer"
+                },
+                "seeded_team_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "spread_schools": {
+                  "type": "boolean",
+                  "default": true
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{seed, pool_count, spread_schools, seeded_team_ids, pools: [{pool, team_ids, seeded_ids}], order: [{team_id, pool, seeded}]}"
+          },
+          "400": {
+            "description": "Impossible input"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "404": {
+            "description": "Round or team not found"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
+    },
+    "/round/{id}/draw/matches": {
+      "post": {
+        "summary": "One match per pool, rostered from the stored draw (SUPERADMIN ONLY)",
+        "description": "Creates a missing pool match (tagged match.pool), re-rosters an existing pool match that has no question yet, and leaves one with questions alone (reported under `untouched`). A same-named non-pool match is reported under `refused` (207).",
+        "tags": [
+          "Draw"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "integer",
+            "description": "Round id"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": false,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name_template": {
+                  "type": "string",
+                  "default": "Bảng {pool}"
+                },
+                "start_time": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "end_time": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "is_practice": {
+                  "type": "boolean"
+                },
+                "no_reset": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{created, synced, untouched, refused}"
+          },
+          "207": {
+            "description": "Some pools refused"
+          },
+          "400": {
+            "description": "No saved draw / bad template"
+          },
+          "403": {
+            "description": "Not the superadmin"
+          },
+          "500": {
+            "description": "Server error"
+          }
+        }
+      }
     }
   },
   "consumes": [
@@ -1046,6 +1767,10 @@
         },
         "is_active": {
           "type": "boolean"
+        },
+        "pool": {
+          "type": "string",
+          "description": "Draw pool this match plays for (A, B, ...), or null"
         }
       }
     },
@@ -1224,6 +1949,144 @@
           "type": "integer",
           "x-nullable": true,
           "description": "null = ungrouped"
+        }
+      }
+    },
+    "BankBoard": {
+      "type": "object",
+      "description": "A stored board (question bank). The list endpoint leaves `board` out; GET /bank/{id} returns it parsed.",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "difficulty": {
+          "type": "string",
+          "example": "medium"
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "generate",
+            "import"
+          ]
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        },
+        "days": {
+          "type": "integer"
+        },
+        "agents": {
+          "type": "integer"
+        },
+        "spots": {
+          "type": "integer"
+        },
+        "brands": {
+          "type": "integer"
+        },
+        "duration_seconds": {
+          "type": "integer",
+          "description": "sum(daySeconds) + agent_selection_time_limit: how long one game on it lasts"
+        },
+        "note": {
+          "type": "string"
+        },
+        "used_count": {
+          "type": "integer",
+          "description": "Questions created from it (0 = unused)"
+        },
+        "last_used_at_sec": {
+          "type": "integer"
+        },
+        "last_used_question_id": {
+          "type": "string"
+        },
+        "board": {
+          "type": "object",
+          "description": "A /game/init body without game_id/startsAt and with ONE template team: {daySeconds, daySteps, map, spots, fuelLimits, players: 1, busyThreshold, jammedThreshold, teams: [{team_id: 'template', agents}], agent_selection_time_limit}"
+        }
+      }
+    },
+    "RoundDraw": {
+      "type": "object",
+      "properties": {
+        "round_id": {
+          "type": "integer"
+        },
+        "round_name": {
+          "type": "string"
+        },
+        "meta": {
+          "type": "object",
+          "description": "{seed, pool_count, spread_schools, seeded_team_ids, edited, drawn_at_sec, drawn_by}; null when never drawn"
+        },
+        "pools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pool": {
+                "type": "string",
+                "example": "A"
+              },
+              "teams": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": "string"
+                    },
+                    "group_id": {
+                      "type": "integer"
+                    },
+                    "group_name": {
+                      "type": "string"
+                    },
+                    "seeded": {
+                      "type": "boolean"
+                    },
+                    "slot": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pool_matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pool": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     }

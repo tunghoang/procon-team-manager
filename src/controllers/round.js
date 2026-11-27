@@ -74,6 +74,7 @@ const getRound = async (req, res) => {
 };
 
 const createRound = async (req, res) => {
+  delete req.body.draw_meta;
   // Wrapped: the duplicate-name lookup used to sit outside any try, so a DB
   // error here rejected the handler's promise and left the request hanging
   // until the client timed out instead of answering 500.
@@ -89,6 +90,9 @@ const createRound = async (req, res) => {
 };
 
 const updateRound = async (req, res) => {
+  // The draw record belongs to PUT /round/:id/draw. The edit dialog sends the
+  // whole row back, so a stale copy would otherwise overwrite a newer draw.
+  delete req.body.draw_meta;
   await update(req, res);
 };
 

@@ -17,6 +17,13 @@ Round.init(
     description: {
       type: DataTypes.TEXT,
     },
+    // JSON: how the round's draw was made ({seed, pool_count, spread_schools,
+    // seeded_team_ids, drawn_at_sec}). NULL = never drawn. The draw itself is
+    // in round_pool (models/round_pool.js).
+    draw_meta: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
   },
   {
     sequelize,

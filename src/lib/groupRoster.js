@@ -71,15 +71,18 @@ const matchesBlockingGroupMove = async (teamId, fromGroupId, now = new Date()) =
  *
  * @param team        the CURRENT row (its `group_id` is the group it leaves)
  * @param newGroupId  the group it would land in (null = no group)
+ * @param now         the instant "live" is judged at; callers leave it out.
+ *                    Injectable so the tests pin it instead of depending on
+ *                    the wall clock (their fixed dates used to expire).
  * @returns {Promise<{status: number, message: string}|null>} null when allowed
  */
-const groupMoveConflict = async (team, newGroupId) => {
+const groupMoveConflict = async (team, newGroupId, now = new Date()) => {
   const from = team?.group_id ?? null;
   if (from == null) return null; // nothing to leave
   const to = newGroupId == null ? null : Number(newGroupId);
   if (to !== null && to === Number(from)) return null; // not actually moving
 
-  const blocking = await matchesBlockingGroupMove(team.id, from);
+  const blocking = await matchesBlockingGroupMove(team.id, from, now);
   if (!blocking.length) return null;
   return {
     status: 409,

@@ -3,6 +3,7 @@ const {
   getQuestions,
   createQuestion,
   bulkCreateQuestions,
+  createQuestionsFromBank,
   getQuestion,
   updateQuestion,
   removeQuestion,
@@ -14,7 +15,7 @@ const {
   resetQuestion,
   setQuestionAutoReset,
 } = require("../controllers/question");
-const { requireStaff } = require("../middleware/authenticate");
+const { requireAdmin, requireStaff } = require("../middleware/authenticate");
 
 const router = Router();
 router.route("/time").get(getTime);
@@ -28,6 +29,9 @@ router.all("*", requireStaff);
 
 router.route("/").post(createQuestion);
 router.route("/bulk-create").post(bulkCreateQuestions);
+// Questions cut from the question bank (controllers/bank.js). Superadmin only:
+// the bank is the organiser's; a group manager pastes its own boards.
+router.route("/from-bank").post(requireAdmin, createQuestionsFromBank);
 router.route("/bulk-delete").post(bulkDeleteQuestions);
 router.route("/:id/regenerate").put(regenerateQuestion);
 router.route("/:id/regenerate-with-params").put(regenerateWithParams);

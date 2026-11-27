@@ -1,0 +1,366 @@
+const { Match, Question, Round, RoundPool, Team, Group, sequelize } = require("../models");
+const { isPlayerAccount } = require("../lib/scope");
+const { drawPools, randomSeed, validatePools } = require("../lib/draw");
+
+/**
+ * The draw of a round ("bốc thăm chia bảng"), superadmin only (mounted behind
+ * requireAdmin with the rest of the round structure).
+ *
+ *   POST   /round/:id/draw/preview   draw (nothing stored) -- may be repeated
+ *   PUT    /round/:id/draw           store a layout (the drawn one, possibly
+ *                                    hand-edited)
+ *   GET    /round/:id/draw           the stored layout
+ *   DELETE /round/:id/draw           forget it (matches are left alone)
+ *   POST   /round/:id/draw/matches   one match per pool, rostered from the draw
+ *
+ * The rules of the draw are in lib/draw.js. The round standings read the stored
+ * layout (controllers/hexudonSummary.js) to split their tables by pool.
+ */
+
+const TEAM_ATTRIBUTES = ["id", "name", "account", "is_admin", "group_id", "group_role"];
+
+const parseMeta = (round) => {
+  if (!round?.draw_meta) return null;
+  try {
+    return JSON.parse(round.draw_meta);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Load the teams named by `teamIds`, refusing unknown ids and staff accounts
+ * (a staff account can never be rostered, so it cannot be drawn either).
+ *
+ * @returns {Promise<{teams?: Team[], error?: string, status?: number}>}
+ */
+const loadPlayers = async (teamIds) => {
+  const ids = [...new Set((teamIds || []).map(Number))];
+  if (!ids.length || ids.some((id) => !Number.isInteger(id))) {
+    return { error: "team_ids must be a non-empty list of team ids", status: 400 };
+  }
+  const teams = await Team.findAll({ where: { id: ids }, attributes: TEAM_ATTRIBUTES });
+  const found = new Set(teams.map((t) => Number(t.id)));
+  const missing = ids.filter((id) => !found.has(id));
+  if (missing.length) {
+    return { error: `Team(s) not found: ${missing.join(", ")}`, status: 404 };
+  }
+  const staff = teams.filter((t) => !isPlayerAccount(t));
+  if (staff.length) {
+    return {
+      error: `Staff accounts cannot be drawn: ${staff.map((t) => t.name).join(", ")}`,
+      status: 400,
+    };
+  }
+  return { teams };
+};
+
+/** The stored layout of a round, with team names and schools filled in. */
+const readDraw = async (round) => {
+  const rows = await RoundPool.findAll({
+    where: { round_id: round.id },
+    include: [
+      {
+        model: Team,
+        as: "team",
+        attributes: ["id", "name", "account", "group_id"],
+        include: [{ model: Group, as: "group", attributes: ["id", "name"] }],
+      },
+    ],
+    order: [
+      ["pool", "ASC"],
+      ["slot", "ASC"],
+    ],
+  });
+  const pools = new Map();
+  for (const row of rows) {
+    if (!pools.has(row.pool)) pools.set(row.pool, { pool: row.pool, teams: [] });
+    pools.get(row.pool).teams.push({
+      id: row.team_id,
+      name: row.team?.name ?? `#${row.team_id}`,
+      account: row.team?.account ?? null,
+      group_id: row.team?.group_id ?? null,
+      group_name: row.team?.group?.name ?? null,
+      seeded: !!row.seeded,
+      slot: row.slot,
+    });
+  }
+  const matches = await Match.findAll({
+    where: { round_id: round.id },
+    attributes: ["id", "name", "pool"],
+  });
+  return {
+    round_id: round.id,
+    round_name: round.name,
+    meta: parseMeta(round),
+    pools: [...pools.values()].sort(
+      (a, b) => a.pool.length - b.pool.length || a.pool.localeCompare(b.pool),
+    ),
+    // The round's matches that were created for a pool, so the UI can say
+    // which pools already have one.
+    pool_matches: matches
+      .filter((m) => m.pool)
+      .map((m) => ({ id: m.id, name: m.name, pool: m.pool })),
+  };
+};
+
+const findRound = (id) => Round.findByPk(id);
+
+/** GET /round/:id/draw */
+const getDraw = async (req, res) => {
+  try {
+    const round = await findRound(req.params.id);
+    if (!round) return res.status(404).json({ message: "Round not found" });
+    return res.status(200).json(await readDraw(round));
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * POST /round/:id/draw/preview
+ *   {team_ids, pool_count, seed?, seeded_team_ids?, spread_schools? = true}
+ * -> {seed, pool_count, spread_schools, seeded_team_ids, pools, order}
+ *
+ * Stores nothing: the admin looks, re-draws if needed, then PUTs the result.
+ */
+const previewDraw = async (req, res) => {
+  try {
+    const round = await findRound(req.params.id);
+    if (!round) return res.status(404).json({ message: "Round not found" });
+    const body = req.body || {};
+    const loaded = await loadPlayers(body.team_ids);
+    if (loaded.error) return res.status(loaded.status).json({ message: loaded.error });
+
+    const seed =
+      body.seed === undefined || body.seed === null || body.seed === ""
+        ? randomSeed()
+        : Number(body.seed);
+    if (!Number.isInteger(seed)) {
+      return res.status(400).json({ message: "seed must be an integer" });
+    }
+    const drawn = new Set(loaded.teams.map((t) => String(t.id)));
+    const seededIds = (body.seeded_team_ids || []).map(String);
+    const strayed = seededIds.filter((id) => !drawn.has(id));
+    if (strayed.length) {
+      return res.status(400).json({
+        message: `Seeded team(s) not among the teams drawn: ${strayed.join(", ")}`,
+      });
+    }
+    const spreadSchools = body.spread_schools !== false;
+    let result;
+    try {
+      result = drawPools({
+        teams: loaded.teams.map((t) => ({ id: t.id, group_id: t.group_id })),
+        poolCount: Number(body.pool_count),
+        seed,
+        seededIds,
+        spreadSchools,
+      });
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
+    }
+    return res.status(200).json({
+      seed,
+      pool_count: Number(body.pool_count),
+      spread_schools: spreadSchools,
+      seeded_team_ids: seededIds.map(Number),
+      pools: result.pools.map((p) => ({
+        pool: p.pool,
+        team_ids: p.team_ids.map(Number),
+        seeded_ids: p.seeded_ids.map(Number),
+      })),
+      order: result.order.map((o) => ({ ...o, team_id: Number(o.team_id) })),
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * PUT /round/:id/draw {pools: [{pool, team_ids, seeded_ids?}], meta?}
+ *
+ * Replaces the round's whole layout in one transaction. `meta` is whatever
+ * the preview returned (seed and settings) and is stored as the record of how
+ * the draw was made; a hand edit after the draw is flagged `edited: true` by
+ * the UI.
+ */
+const saveDraw = async (req, res) => {
+  try {
+    const round = await findRound(req.params.id);
+    if (!round) return res.status(404).json({ message: "Round not found" });
+    const pools = req.body?.pools;
+    const problem = validatePools(pools);
+    if (problem) return res.status(400).json({ message: problem });
+
+    const allIds = pools.flatMap((p) => p.team_ids.map(Number));
+    const loaded = await loadPlayers(allIds);
+    if (loaded.error) return res.status(loaded.status).json({ message: loaded.error });
+
+    const meta = req.body?.meta && typeof req.body.meta === "object" ? req.body.meta : {};
+    const record = {
+      seed: Number.isInteger(Number(meta.seed)) ? Number(meta.seed) : null,
+      pool_count: pools.length,
+      spread_schools: meta.spread_schools !== false,
+      seeded_team_ids: Array.isArray(meta.seeded_team_ids)
+        ? meta.seeded_team_ids.map(Number)
+        : [],
+      edited: !!meta.edited,
+      drawn_at_sec: Math.floor(Date.now() / 1000),
+      drawn_by: req.auth?.id ?? null,
+    };
+
+    const transaction = await sequelize.transaction();
+    try {
+      await RoundPool.destroy({ where: { round_id: round.id }, transaction });
+      const rows = [];
+      for (const p of pools) {
+        const label = String(p.pool).trim().toUpperCase();
+        const seeded = new Set((p.seeded_ids || []).map(String));
+        p.team_ids.forEach((teamId, slot) => {
+          rows.push({
+            round_id: round.id,
+            team_id: Number(teamId),
+            pool: label,
+            slot,
+            seeded: seeded.has(String(teamId)),
+          });
+        });
+      }
+      await RoundPool.bulkCreate(rows, { transaction });
+      await round.update({ draw_meta: JSON.stringify(record) }, { transaction });
+      await transaction.commit();
+    } catch (error) {
+      if (!transaction.finished) {
+        try {
+          await transaction.rollback();
+        } catch {
+          /* already finished */
+        }
+      }
+      return res.status(500).json({ message: error.message });
+    }
+    return res.status(200).json(await readDraw(round));
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/** DELETE /round/:id/draw -- the pool matches (if any) are not touched. */
+const deleteDraw = async (req, res) => {
+  try {
+    const round = await findRound(req.params.id);
+    if (!round) return res.status(404).json({ message: "Round not found" });
+    await RoundPool.destroy({ where: { round_id: round.id } });
+    await round.update({ draw_meta: null });
+    return res.sendStatus(200);
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * POST /round/:id/draw/matches
+ *   {name_template? = "Bảng {pool}", start_time?, end_time?, is_practice?, no_reset?}
+ *
+ * One match per pool in this round, tagged `match.pool` and rostered with that
+ * pool's teams:
+ *   - no match for the pool yet -> created (an organiser match: no group);
+ *   - a pool match exists but has NO question yet -> its roster is set to the
+ *     pool exactly (no engine game exists, so nothing has to be synced);
+ *   - a pool match with questions -> left alone and reported, because its
+ *     games' rosters were frozen at /game/init (use the Teams dialog, which
+ *     syncs the engine, to change it).
+ */
+const createPoolMatches = async (req, res) => {
+  try {
+    const round = await findRound(req.params.id);
+    if (!round) return res.status(404).json({ message: "Round not found" });
+    const draw = await readDraw(round);
+    if (!draw.pools.length) {
+      return res.status(400).json({ message: "This round has no saved draw yet" });
+    }
+    const template = String(req.body?.name_template || "Bảng {pool}");
+    if (!template.includes("{pool}")) {
+      return res.status(400).json({ message: "name_template must contain {pool}" });
+    }
+    const isPractice = !!req.body?.is_practice;
+    const noReset = isPractice && !!req.body?.no_reset;
+    const startTime = req.body?.start_time ? new Date(req.body.start_time) : undefined;
+    const endTime = req.body?.end_time ? new Date(req.body.end_time) : undefined;
+
+    const existing = await Match.findAll({
+      where: { round_id: round.id },
+      include: [
+        { model: Team, as: "teams", attributes: ["id"], through: { attributes: [] } },
+        { model: Question, as: "questions", attributes: ["id"] },
+      ],
+    });
+    const byPool = new Map(existing.filter((m) => m.pool).map((m) => [m.pool, m]));
+    const byName = new Map(existing.map((m) => [m.name, m]));
+
+    const created = [];
+    const synced = [];
+    const untouched = [];
+    const refused = [];
+    for (const pool of draw.pools) {
+      const teamIds = pool.teams.map((t) => Number(t.id));
+      const match = byPool.get(pool.pool);
+      if (match) {
+        if ((match.questions || []).length) {
+          untouched.push({
+            pool: pool.pool,
+            match_id: match.id,
+            name: match.name,
+            reason: "the match already has questions; its roster was left as is",
+          });
+          continue;
+        }
+        await match.setTeams(teamIds);
+        synced.push({ pool: pool.pool, match_id: match.id, name: match.name, teams: teamIds.length });
+        continue;
+      }
+      const name = template.split("{pool}").join(pool.pool);
+      if (byName.has(name)) {
+        refused.push({
+          pool: pool.pool,
+          name,
+          reason: "a match with this name already exists in the round (and is not a pool match)",
+        });
+        continue;
+      }
+      const row = await Match.create({
+        name,
+        round_id: round.id,
+        pool: pool.pool,
+        group_id: null,
+        is_practice: isPractice,
+        no_reset: noReset,
+        ...(startTime && !Number.isNaN(startTime.getTime()) ? { start_time: startTime } : {}),
+        ...(endTime && !Number.isNaN(endTime.getTime()) ? { end_time: endTime } : {}),
+      });
+      await row.setTeams(teamIds);
+      created.push({ pool: pool.pool, match_id: row.id, name, teams: teamIds.length });
+    }
+    return res.status(refused.length ? 207 : 200).json({
+      message:
+        `${created.length} match(es) created, ${synced.length} re-rostered, ` +
+        `${untouched.length} left as is, ${refused.length} refused`,
+      created,
+      synced,
+      untouched,
+      refused,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+module.exports = {
+  createPoolMatches,
+  deleteDraw,
+  getDraw,
+  previewDraw,
+  readDraw,
+  saveDraw,
+};

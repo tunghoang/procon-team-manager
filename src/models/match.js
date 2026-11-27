@@ -49,6 +49,13 @@ Match.init(
       type: DataTypes.INTEGER,
       allowNull: true,
     },
+    // The draw pool ("A", "B", ...) this match was created for by
+    // POST /round/:id/draw/matches. NULL = not a pool match. The round
+    // standings group a pool match's questions under this label.
+    pool: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+    },
   },
   {
     sequelize,

@@ -42,7 +42,7 @@ const team = (over = {}) => ({ id: 11, name: "Alpha", group_id: 1, ...over });
 const tests = {
   "a live match blocks the move and is named"() {
     rows = [{ id: 5, name: "Group A / R1", is_active: 1, end_time: FUTURE }];
-    return groupMoveConflict(team(), 2).then((conflict) => {
+    return groupMoveConflict(team(), 2, NOW).then((conflict) => {
       assert.ok(conflict, "the move must be refused");
       assert.strictEqual(conflict.status, 409);
       assert.match(conflict.message, /Group A \/ R1/);
@@ -52,18 +52,18 @@ const tests = {
 
   async "a match with no end time counts as live"() {
     rows = [{ id: 5, name: "Open", is_active: 1, end_time: null }];
-    assert.ok(await groupMoveConflict(team(), 2));
+    assert.ok(await groupMoveConflict(team(), 2, NOW));
   },
 
   async "an inactive match does not block"() {
     rows = [{ id: 5, name: "Done", is_active: 0, end_time: FUTURE }];
-    assert.strictEqual(await groupMoveConflict(team(), 2), null);
+    assert.strictEqual(await groupMoveConflict(team(), 2, NOW), null);
   },
 
   async "a match whose end time has passed does not block"() {
     rows = [{ id: 5, name: "Group stage", is_active: 1, end_time: PAST }];
     assert.strictEqual(
-      await groupMoveConflict(team(), 2),
+      await groupMoveConflict(team(), 2, NOW),
       null,
       "the group stage is over; the roster stays as the record",
     );
@@ -76,7 +76,7 @@ const tests = {
       { id: 5, name: "Group stage R1", is_active: 0, end_time: PAST },
       { id: 6, name: "Running", is_active: 1, end_time: FUTURE },
     ];
-    const conflict = await groupMoveConflict(team(), 2);
+    const conflict = await groupMoveConflict(team(), 2, NOW);
     assert.ok(conflict);
     assert.match(conflict.message, /Running/);
     assert.ok(
@@ -87,30 +87,30 @@ const tests = {
 
   async "the 409 says finished matches are exempt, so the operator knows"() {
     rows = [{ id: 6, name: "Running", is_active: 1, end_time: FUTURE }];
-    const conflict = await groupMoveConflict(team(), 2);
+    const conflict = await groupMoveConflict(team(), 2, NOW);
     assert.match(conflict.message, /LIVE/);
     assert.match(conflict.message, /Finished matches/i);
   },
 
   async "ungrouping is checked the same way as moving"() {
     rows = [{ id: 6, name: "Running", is_active: 1, end_time: FUTURE }];
-    assert.ok(await groupMoveConflict(team(), null), "to no group at all");
+    assert.ok(await groupMoveConflict(team(), null, NOW), "to no group at all");
   },
 
   async "a team with no group, or not actually moving, is never blocked"() {
     rows = [{ id: 6, name: "Running", is_active: 1, end_time: FUTURE }];
     assert.strictEqual(
-      await groupMoveConflict(team({ group_id: null }), 2),
+      await groupMoveConflict(team({ group_id: null }), 2, NOW),
       null,
       "nothing to leave",
     );
     assert.strictEqual(
-      await groupMoveConflict(team(), 1),
+      await groupMoveConflict(team(), 1, NOW),
       null,
       "same group -- not a move",
     );
     assert.strictEqual(
-      await groupMoveConflict(team({ group_id: "1" }), 1),
+      await groupMoveConflict(team({ group_id: "1" }), 1, NOW),
       null,
       "string ids from a query compare equal",
     );
@@ -118,10 +118,10 @@ const tests = {
 
   async "no rostered match at all is no conflict"() {
     rows = [];
-    assert.strictEqual(await groupMoveConflict(team(), 2), null);
-    assert.deepStrictEqual(await matchesBlockingGroupMove(11, 1), []);
+    assert.strictEqual(await groupMoveConflict(team(), 2, NOW), null);
+    assert.deepStrictEqual(await matchesBlockingGroupMove(11, 1, NOW), []);
     assert.deepStrictEqual(
-      await matchesBlockingGroupMove(11, null),
+      await matchesBlockingGroupMove(11, null, NOW),
       [],
       "no group to leave -> no query",
     );

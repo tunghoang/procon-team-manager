@@ -41,6 +41,12 @@ const {
 } = require("../lib/engineGames");
 const { sequelize } = require("../models");
 const { QueryTypes } = require("sequelize");
+const { markBankUsed, parseBoard, pickBankBoards } = require("./bank");
+const {
+  batchNames,
+  boardForQuestion,
+  chainStartTimes,
+} = require("../lib/bank");
 
 const include = [
   {
@@ -753,6 +759,15 @@ const createQuestion = async (req, res) => {
     });
     req.body.order = (maxOrderQuestion?.order ?? -1) + 1;
 
+    // Created from a question-bank board (the dialog's "From bank" tab)? The
+    // board itself arrives in raw_questions like any other; the id is only
+    // used to record the use once the question exists.
+    const bankId =
+      req.body.bank_id === undefined || req.body.bank_id === null || req.body.bank_id === ""
+        ? null
+        : Number(req.body.bank_id);
+    delete req.body.bank_id;
+
     const raw = req.body.raw_questions;
     const rosterRefusal = await applyMatchRoster(raw, match);
     if (rosterRefusal) return res.status(400).json({ message: rosterRefusal });
@@ -836,6 +851,9 @@ const createQuestion = async (req, res) => {
 
       await transaction.commit();
 
+      if (Number.isInteger(bankId)) {
+        await markBankUsed([{ bankId, questionId: question.id }]);
+      }
       return res.status(201).json(question);
     } catch (error) {
       // `commit()` itself can fail, and it marks the transaction finished
@@ -995,6 +1013,26 @@ const bulkCreateQuestions = async (req, res) => {
     });
   });
 
+  const { status, body: out } = await runBulkCreate(req.auth, merged);
+  return res.status(status).json(out);
+  } catch (error) {
+    // Anything thrown BEFORE the transaction opened (a DB error in the
+    // pre-flight queries): a 500, never a request left hanging.
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * The pre-flight + all-or-nothing create behind POST /question/bulk-create,
+ * shared with POST /question/from-bank. `merged` is the list of complete
+ * entries ({name, match_id, raw_questions, ...question columns}).
+ *
+ * @returns {Promise<{status: number, body: object}>} 4xx/5xx outcomes are
+ *   returned, not thrown; only a DB error in the pre-flight queries escapes
+ *   (the caller answers 500).
+ */
+const runBulkCreate = async (auth, merged) => {
+  const reply = (status, body) => ({ status, body });
   // -- Pre-flight ---------------------------------------------------------
   // Validate the WHOLE batch before creating anything. A typo in the last
   // entry must not cost a rollback (and an engine cleanup) for the earlier
@@ -1004,13 +1042,13 @@ const bulkCreateQuestions = async (req, res) => {
     const q = merged[i];
     const at = `questions[${i}]`;
     if (!q.match_id) {
-      return res.status(400).json({ message: `${at}: match_id is required` });
+      return reply(400, { message: `${at}: match_id is required` });
     }
     if (typeof q.name !== "string" || !q.name.trim()) {
-      return res.status(400).json({ message: `${at}: name is required` });
+      return reply(400, { message: `${at}: name is required` });
     }
     if (!q.raw_questions || typeof q.raw_questions !== "object") {
-      return res.status(400).json({
+      return reply(400, {
         message:
           `${at}: no board found -- put the /game/init fields (map, spots, ` +
           `daySteps, teams, ...) directly in the entry or under raw_questions`,
@@ -1020,7 +1058,7 @@ const bulkCreateQuestions = async (req, res) => {
     // catching it up front keeps the failure cheap and says which entry.
     const key = `${q.match_id}\u0000${q.name}`;
     if (seenNames.has(key)) {
-      return res.status(400).json({
+      return reply(400, {
         message: `${at}: duplicated name "${q.name}" within this batch`,
       });
     }
@@ -1038,10 +1076,10 @@ const bulkCreateQuestions = async (req, res) => {
   for (const matchId of indexesByMatch.keys()) {
     const match = await Match.findByPk(matchId);
     if (!match) {
-      return res.status(400).json({ message: `match_id ${matchId} invalid` });
+      return reply(400, { message: `match_id ${matchId} invalid` });
     }
-    if (!canManageMatch(req.auth, match)) {
-      return res.status(403).json({ message: `Not allowed: match "${match.name}"` });
+    if (!canManageMatch(auth, match)) {
+      return reply(403, { message: `Not allowed: match "${match.name}"` });
     }
     matchesById.set(matchId, match);
   }
@@ -1053,9 +1091,7 @@ const bulkCreateQuestions = async (req, res) => {
       attributes: ["name"],
     });
     if (clash) {
-      return res
-        .status(400)
-        .json({ message: `Duplicated name "${clash.name}"` });
+      return reply(400, { message: `Duplicated name "${clash.name}"` });
     }
   }
 
@@ -1068,7 +1104,7 @@ const bulkCreateQuestions = async (req, res) => {
       matchesById.get(merged[i].match_id),
     );
     if (refusal) {
-      return res.status(400).json({ message: `questions[${i}]: ${refusal}` });
+      return reply(400, { message: `questions[${i}]: ${refusal}` });
     }
   }
 
@@ -1125,7 +1161,7 @@ const bulkCreateQuestions = async (req, res) => {
 
     await transaction.commit();
 
-    return res.status(201).json({
+    return reply(201, {
       message: `Successfully created ${created.length} question(s)`,
       created_count: created.length,
       questions: created,
@@ -1143,7 +1179,7 @@ const bulkCreateQuestions = async (req, res) => {
     // Forward the game service's own status (400 = board config rejected) so
     // the admin sees WHY, not a blanket 500.
     const status = error.response?.statusCode || 500;
-    return res.status(status).json({
+    return reply(status, {
       message: engineErrorMessage(error),
       failed_index: failedIndex,
       failed_name: failedIndex === null ? null : merged[failedIndex]?.name,
@@ -1151,9 +1187,127 @@ const bulkCreateQuestions = async (req, res) => {
       rolled_back_games: createdGameIds.length,
     });
   }
+};
+
+/** Most questions one from-bank request may create (same cap as bulk-create). */
+const MAX_FROM_BANK = MAX_BULK_QUESTIONS;
+
+/**
+ * POST /question/from-bank -- create a match's questions from stored boards.
+ *
+ *   {
+ *     "match_id": 22,
+ *     "bank_ids": [5, 9, 12],               // explicit boards, in play order
+ *     // ...or let the bank pick, unused and oldest first:
+ *     "difficulty": "medium", "count": 4,
+ *     "name_prefix": "1.A.", "name_start": 1,   // -> 1.A.1, 1.A.2, ...
+ *     "names": ["..."],                     // or explicit names (wins)
+ *     "startsAt": 1767225600,               // Day 1 of the FIRST question
+ *     "gap_seconds": 60,                    // idle time between two games
+ *     "selection_seconds": 30,              // optional: overrides every board's window
+ *     "description": "...", "weight": 1.5   // optional, copied to every question
+ *   }
+ *
+ * The questions are scheduled back to back: each one's agent-kind window
+ * opens `gap_seconds` after the previous game's last day closes
+ * (lib/bank.js#chainStartTimes). Creation itself is POST /question/bulk-create's
+ * all-or-nothing path, so a refused board leaves no question and no game
+ * behind. Boards are marked used only once everything was created.
+ */
+const createQuestionsFromBank = async (req, res) => {
+  try {
+    const body = req.body || {};
+    if (!body.match_id) {
+      return res.status(400).json({ message: "match_id is required" });
+    }
+    const startsAt = Number(body.startsAt);
+    if (!Number.isFinite(startsAt) || startsAt <= 0) {
+      return res.status(400).json({
+        message: "startsAt (epoch seconds, Day 1 of the first question) is required",
+      });
+    }
+    let selection = null;
+    if (
+      body.selection_seconds !== undefined &&
+      body.selection_seconds !== null &&
+      body.selection_seconds !== ""
+    ) {
+      selection = Number(body.selection_seconds);
+      if (!Number.isFinite(selection) || selection < 0) {
+        return res.status(400).json({ message: "selection_seconds must be >= 0" });
+      }
+    }
+    const count =
+      Array.isArray(body.bank_ids) && body.bank_ids.length
+        ? body.bank_ids.length
+        : Number(body.count);
+    if (Number.isInteger(count) && count > MAX_FROM_BANK) {
+      return res.status(400).json({
+        message: `too many questions: ${count}; at most ${MAX_FROM_BANK} per request`,
+      });
+    }
+
+    const picked = await pickBankBoards({
+      bankIds: body.bank_ids,
+      difficulty: body.difficulty,
+      count: body.count,
+    });
+    if (picked.error) return res.status(400).json({ message: picked.error });
+    const rows = picked.rows;
+
+    const boards = rows.map((row) => parseBoard(row));
+    const broken = boards.findIndex((board) => !board);
+    if (broken >= 0) {
+      return res
+        .status(400)
+        .json({ message: `bank board ${rows[broken].id} holds unreadable JSON` });
+    }
+
+    let names;
+    if (Array.isArray(body.names) && body.names.length) {
+      if (body.names.length !== rows.length) {
+        return res.status(400).json({
+          message: `names has ${body.names.length} entries for ${rows.length} board(s)`,
+        });
+      }
+      names = body.names.map((name) => String(name).trim());
+    } else {
+      const start = body.name_start === undefined ? 1 : Number(body.name_start);
+      if (!Number.isInteger(start)) {
+        return res.status(400).json({ message: "name_start must be an integer" });
+      }
+      names = batchNames(rows.length, body.name_prefix ? String(body.name_prefix) : "", start);
+    }
+
+    const starts = chainStartTimes(boards, startsAt, body.gap_seconds, selection);
+    const merged = rows.map((row, i) =>
+      stripCreateOnlyFields({
+        name: names[i],
+        match_id: body.match_id,
+        description: body.description ?? null,
+        difficulty: row.difficulty ?? null,
+        ...(body.weight === undefined || body.weight === "" || body.weight === null
+          ? {}
+          : { weight: Number(body.weight) }),
+        raw_questions: boardForQuestion(boards[i], starts[i], selection),
+      }),
+    );
+
+    const { status, body: out } = await runBulkCreate(req.auth, merged);
+    if (status === 201) {
+      await markBankUsed(
+        out.questions.map((question, i) => ({ bankId: rows[i].id, questionId: question.id })),
+      );
+      out.bank_ids = rows.map((row) => row.id);
+      out.schedule = out.questions.map((question, i) => ({
+        question_id: question.id,
+        name: question.name,
+        bank_id: rows[i].id,
+        startsAt: starts[i],
+      }));
+    }
+    return res.status(status).json(out);
   } catch (error) {
-    // Anything thrown BEFORE the transaction opened (a DB error in the
-    // pre-flight queries): a 500, never a request left hanging.
     return res.status(500).json({ message: error.message });
   }
 };
@@ -1242,6 +1396,7 @@ module.exports = {
   getQuestion,
   createQuestion,
   bulkCreateQuestions,
+  createQuestionsFromBank,
   updateQuestion,
   removeQuestion,
   bulkDeleteQuestions,

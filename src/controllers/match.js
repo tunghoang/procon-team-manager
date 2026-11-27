@@ -414,13 +414,16 @@ const createMatch = async (req, res) => {
 
     if (isManager(req.auth)) {
       // A manager's match always belongs to its own group -- whatever the
-      // body says. It may pick any round (rounds are read-only for it).
+      // body says. It may pick any round (rounds are read-only for it), but
+      // not a draw pool (the draw is the organiser's).
       req.body.group_id = managerGroupId(req.auth);
+      delete req.body.pool;
     } else if (req.body.group_id === "" || req.body.group_id == null) {
       req.body.group_id = null;
     } else {
       req.body.group_id = Number(req.body.group_id);
     }
+    if ("pool" in req.body) req.body.pool = normalizePool(req.body.pool);
     const match = await Match.findOne({
       where: { name: req.body.name, round_id: roundId },
     });
@@ -451,10 +454,20 @@ const MATCH_UPDATE_FIELDS = [
   "no_reset",
   "round_id",
   "group_id",
+  // The draw pool the match plays for (controllers/draw.js). Editable so a
+  // match created by hand can be attached to a pool, or detached ("" / null).
+  "pool",
 ];
 
 /** Ownership and placement in the bracket are not a manager's to change. */
-const MANAGER_FORBIDDEN_MATCH_FIELDS = ["group_id", "round_id"];
+const MANAGER_FORBIDDEN_MATCH_FIELDS = ["group_id", "round_id", "pool"];
+
+/** "" / null -> null; otherwise the trimmed, upper-cased label. */
+const normalizePool = (value) => {
+  if (value === "" || value === null || value === undefined) return null;
+  const label = String(value).trim().toUpperCase();
+  return label ? label.slice(0, 16) : null;
+};
 
 const updateMatch = async (req, res) => {
   try {
@@ -473,6 +486,8 @@ const updateMatch = async (req, res) => {
       if (manager && MANAGER_FORBIDDEN_MATCH_FIELDS.includes(field)) continue;
       body[field] = req.body[field];
     }
+
+    if ("pool" in body) body.pool = normalizePool(body.pool);
 
     let newGroupId;
     if ("group_id" in body) {
