@@ -1,6 +1,12 @@
 const { Match, Question, Round, RoundPool, Team, Group, sequelize } = require("../models");
 const { isPlayerAccount } = require("../lib/scope");
-const { drawPools, randomSeed, validatePools } = require("../lib/draw");
+const {
+  drawPools,
+  randomSeed,
+  schoolClashes,
+  schoolRuleOf,
+  validatePools,
+} = require("../lib/draw");
 
 /**
  * The draw of a round ("bốc thăm chia bảng"), superadmin only (mounted behind
@@ -39,7 +45,11 @@ const loadPlayers = async (teamIds) => {
   if (!ids.length || ids.some((id) => !Number.isInteger(id))) {
     return { error: "team_ids must be a non-empty list of team ids", status: 400 };
   }
-  const teams = await Team.findAll({ where: { id: ids }, attributes: TEAM_ATTRIBUTES });
+  const teams = await Team.findAll({
+    where: { id: ids },
+    attributes: TEAM_ATTRIBUTES,
+    include: [{ model: Group, as: "group", attributes: ["id", "name"] }],
+  });
   const found = new Set(teams.map((t) => Number(t.id)));
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length) {
@@ -119,8 +129,14 @@ const getDraw = async (req, res) => {
 
 /**
  * POST /round/:id/draw/preview
- *   {team_ids, pool_count, seed?, seeded_team_ids?, spread_schools? = true}
- * -> {seed, pool_count, spread_schools, seeded_team_ids, pools, order}
+ *   {team_ids, pool_count, seed?, seeded_team_ids?,
+ *    school_rule? = "spread" ("ignore" | "spread" | "separate")}
+ * -> {seed, pool_count, school_rule, spread_schools, seeded_team_ids, pools, order}
+ *
+ * `spread_schools` (boolean) is the older form of the school rule and is still
+ * accepted when `school_rule` is absent. "separate" is the hard rule (no two
+ * teams of one school in a pool); it answers 400 naming the schools that have
+ * more teams than there are pools.
  *
  * Stores nothing: the admin looks, re-draws if needed, then PUTs the result.
  */
@@ -147,23 +163,36 @@ const previewDraw = async (req, res) => {
         message: `Seeded team(s) not among the teams drawn: ${strayed.join(", ")}`,
       });
     }
-    const spreadSchools = body.spread_schools !== false;
+    const schoolRule = schoolRuleOf(body);
+    if (!schoolRule) {
+      return res
+        .status(400)
+        .json({ message: "school_rule must be one of ignore, spread, separate" });
+    }
     let result;
     try {
       result = drawPools({
-        teams: loaded.teams.map((t) => ({ id: t.id, group_id: t.group_id })),
+        teams: loaded.teams.map((t) => ({
+          id: t.id,
+          group_id: t.group_id,
+          school_name: t.group?.name ?? null,
+        })),
         poolCount: Number(body.pool_count),
         seed,
         seededIds,
-        spreadSchools,
+        schoolRule,
       });
     } catch (error) {
-      return res.status(400).json({ message: error.message });
+      return res.status(400).json({
+        message: error.message,
+        ...(error.schools ? { schools: error.schools } : {}),
+      });
     }
     return res.status(200).json({
       seed,
       pool_count: Number(body.pool_count),
-      spread_schools: spreadSchools,
+      school_rule: schoolRule,
+      spread_schools: schoolRule !== "ignore",
       seeded_team_ids: seededIds.map(Number),
       pools: result.pools.map((p) => ({
         pool: p.pool,
@@ -183,7 +212,9 @@ const previewDraw = async (req, res) => {
  * Replaces the round's whole layout in one transaction. `meta` is whatever
  * the preview returned (seed and settings) and is stored as the record of how
  * the draw was made; a hand edit after the draw is flagged `edited: true` by
- * the UI.
+ * the UI. A layout drawn under `school_rule: "separate"` is refused (400) if a
+ * hand edit put two teams of one school in a pool -- the rule is a guarantee,
+ * so it is checked on what is stored, not only on what was drawn.
  */
 const saveDraw = async (req, res) => {
   try {
@@ -198,10 +229,39 @@ const saveDraw = async (req, res) => {
     if (loaded.error) return res.status(loaded.status).json({ message: loaded.error });
 
     const meta = req.body?.meta && typeof req.body.meta === "object" ? req.body.meta : {};
+    const schoolRule = schoolRuleOf(meta);
+    if (!schoolRule) {
+      return res
+        .status(400)
+        .json({ message: "meta.school_rule must be one of ignore, spread, separate" });
+    }
+    if (schoolRule === "separate") {
+      const byId = new Map(loaded.teams.map((t) => [String(t.id), t]));
+      const clashes = schoolClashes(
+        pools,
+        new Map(loaded.teams.map((t) => [String(t.id), t.group_id])),
+      );
+      if (clashes.length) {
+        const list = clashes
+          .map((c) => {
+            const teams = c.team_ids.map((id) => byId.get(String(id)));
+            const school = teams[0]?.group?.name || `school #${c.school}`;
+            return `pool ${c.pool}: ${teams.map((t) => t?.name).join(", ")} (${school})`;
+          })
+          .join("; ");
+        return res.status(400).json({
+          message:
+            `This draw keeps schools in separate pools, but the layout puts ` +
+            `teams of one school together -- ${list}. Move them apart first.`,
+          clashes,
+        });
+      }
+    }
     const record = {
       seed: Number.isInteger(Number(meta.seed)) ? Number(meta.seed) : null,
       pool_count: pools.length,
-      spread_schools: meta.spread_schools !== false,
+      school_rule: schoolRule,
+      spread_schools: schoolRule !== "ignore",
       seeded_team_ids: Array.isArray(meta.seeded_team_ids)
         ? meta.seeded_team_ids.map(Number)
         : [],

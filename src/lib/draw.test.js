@@ -5,7 +5,14 @@
  */
 
 const assert = require("assert");
-const { drawPools, mulberry32, poolLabel, validatePools } = require("./draw");
+const {
+  drawPools,
+  mulberry32,
+  poolLabel,
+  schoolClashes,
+  schoolRuleOf,
+  validatePools,
+} = require("./draw");
 
 let passed = 0;
 const test = (name, fn) => {
@@ -133,6 +140,85 @@ test("spreadSchools: false ignores schools (some draw clusters them)", () => {
     });
   }
   assert.ok(clustered);
+});
+
+const clashFree = (result, school) =>
+  result.pools.every((p) => {
+    const schools = p.team_ids.map((id) => school(Number(id))).filter((s) => s !== null);
+    return new Set(schools).size === schools.length;
+  });
+
+test('schoolRule "separate": never two teams of one school in a pool', () => {
+  // Uneven schools (5, 4, 3, 2 teams, 3 schoolless) into 5 pools, with seeds
+  // from the biggest school -- the greedy pick alone can corner itself here.
+  const school = (id) =>
+    id <= 5 ? 1 : id <= 9 ? 2 : id <= 12 ? 3 : id <= 14 ? 4 : null;
+  for (let seed = 1; seed <= 200; seed++) {
+    const result = drawPools({
+      teams: teamsOf(17, school),
+      poolCount: 5,
+      seed,
+      seededIds: [1, 2, 6],
+      schoolRule: "separate",
+    });
+    assert.ok(clashFree(result, school), `seed ${seed}`);
+    const s = sizes(result);
+    assert.ok(Math.max(...s) - Math.min(...s) <= 1, `seed ${seed}: ${s}`);
+    assert.strictEqual(result.order.length, 17);
+    assert.deepStrictEqual(allIds(result).map(Number), Array.from({ length: 17 }, (_, i) => i + 1));
+  }
+});
+
+test('schoolRule "separate": a school with more teams than pools is refused', () => {
+  const school = (id) => (id <= 5 ? 7 : null);
+  const teams = teamsOf(10, school).map((t) => ({
+    ...t,
+    school_name: t.group_id === 7 ? "UET" : null,
+  }));
+  assert.throws(
+    () => drawPools({ teams, poolCount: 4, seed: 1, schoolRule: "separate" }),
+    (error) =>
+      error.code === "SCHOOL_TOO_BIG" &&
+      /UET \(5 teams\)/.test(error.message) &&
+      /at least 5 pools/.test(error.message),
+  );
+  // ... while "spread" just doubles one pool up.
+  assert.doesNotThrow(() => drawPools({ teams, poolCount: 4, seed: 1, schoolRule: "spread" }));
+});
+
+test("schoolRule wins over spreadSchools; spread = the old default", () => {
+  const school = (id) => Math.ceil(id / 4);
+  const teams = teamsOf(16, school);
+  for (let seed = 1; seed <= 10; seed++) {
+    assert.deepStrictEqual(
+      drawPools({ teams, poolCount: 4, seed, schoolRule: "spread", spreadSchools: false }),
+      drawPools({ teams, poolCount: 4, seed }),
+    );
+    assert.deepStrictEqual(
+      drawPools({ teams, poolCount: 4, seed, schoolRule: "ignore" }),
+      drawPools({ teams, poolCount: 4, seed, spreadSchools: false }),
+    );
+  }
+  assert.throws(() => drawPools({ teams, poolCount: 4, seed: 1, schoolRule: "nope" }), /school rule/);
+});
+
+test("schoolRuleOf / schoolClashes", () => {
+  assert.strictEqual(schoolRuleOf({}), "spread");
+  assert.strictEqual(schoolRuleOf({ spread_schools: false }), "ignore");
+  assert.strictEqual(schoolRuleOf({ school_rule: "separate", spread_schools: false }), "separate");
+  assert.strictEqual(schoolRuleOf({ school_rule: "bogus" }), null);
+  const schoolByTeam = new Map([["1", 9], ["2", 9], ["3", null], ["4", 8], ["5", null]]);
+  assert.deepStrictEqual(
+    schoolClashes(
+      [{ pool: "A", team_ids: [1, 3, 5] }, { pool: "B", team_ids: [2, 4] }],
+      schoolByTeam,
+    ),
+    [],
+  );
+  assert.deepStrictEqual(
+    schoolClashes([{ pool: "A", team_ids: [1, 2, 3, 5] }, { pool: "B", team_ids: [4] }], schoolByTeam),
+    [{ pool: "A", school: "9", team_ids: [1, 2] }],
+  );
 });
 
 test("duplicate team ids are drawn once", () => {

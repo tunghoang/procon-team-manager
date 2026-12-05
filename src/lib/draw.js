@@ -11,8 +11,18 @@
  *      ceil(n/k), the rest floor(n/k)).
  *   2. Seeded teams ("hạt giống") are spread first, one per pool before any
  *      pool gets a second one.
- *   3. With `spreadSchools`, teams of the same school (team.group_id) are kept
- *      apart as far as rule 1 allows. Teams with no school never clash.
+ *   3. Schools (team.group_id; a team with no school never clashes), by
+ *      `schoolRule`:
+ *        "ignore"   -- schools play no part;
+ *        "spread"   -- same-school teams are kept apart as far as rule 1
+ *                      allows (best effort: a school with more teams than
+ *                      there are pools still has to double up somewhere);
+ *        "separate" -- HARD: no pool ever holds two teams of one school. Needs
+ *                      every school to have at most `poolCount` teams, which
+ *                      is also enough (deal the teams school by school round
+ *                      the pools), so anything else is refused up front. The
+ *                      placement backtracks if a greedy pick paints itself
+ *                      into a corner, so a feasible draw is always found.
  *   4. Everything else is random (the seed).
  *
  * "Pool" in code because "group" already means a school here (models/group.js).
@@ -53,6 +63,22 @@ const shuffle = (items, rng) => {
   return out;
 };
 
+const SCHOOL_RULES = ["ignore", "spread", "separate"];
+
+/**
+ * The school rule a request asks for. `school_rule` wins; without it the older
+ * boolean `spread_schools` (false -> "ignore", anything else -> "spread")
+ * decides, so saved draws and old clients keep their meaning.
+ *
+ * @returns {string|null} null when `school_rule` is given but unknown
+ */
+const schoolRuleOf = ({ school_rule: rule, spread_schools: spread } = {}) => {
+  if (rule !== undefined && rule !== null && rule !== "") {
+    return SCHOOL_RULES.includes(rule) ? rule : null;
+  }
+  return spread === false ? "ignore" : "spread";
+};
+
 /** The school key of a team, or null when it has none (never clashes). */
 const schoolOf = (team) =>
   team.group_id === null || team.group_id === undefined || team.group_id === ""
@@ -65,18 +91,29 @@ const schoolOf = (team) =>
  * @param {number} input.poolCount               k, 1 <= k <= teams.length
  * @param {number} input.seed                    any integer
  * @param {Array}  [input.seededIds]             teams spread first, one per pool
- * @param {boolean}[input.spreadSchools=true]    keep same-school teams apart
+ * @param {string} [input.schoolRule]            "ignore" | "spread" | "separate"
+ * @param {boolean}[input.spreadSchools=true]    legacy: used when schoolRule is
+ *                                               absent (false = "ignore")
  * @returns {{pools: Array<{pool, team_ids, seeded_ids}>, order: Array<{team_id, pool, seeded}>}}
  *   `order` is the placement order -- what a live reveal plays back.
- * @throws {Error} on an impossible input (the controller turns it into a 400)
+ * @throws {Error} on an impossible input (the controller turns it into a 400).
+ *   A school too big for "separate" throws with `code: "SCHOOL_TOO_BIG"` and
+ *   `schools: [{school, name, count}]` (name = the teams' `school_name`).
  */
 const drawPools = ({
   teams,
   poolCount,
   seed,
   seededIds = [],
+  schoolRule,
   spreadSchools = true,
 }) => {
+  const rule = schoolRule ?? (spreadSchools === false ? "ignore" : "spread");
+  if (!SCHOOL_RULES.includes(rule)) {
+    throw new Error(`school rule must be one of ${SCHOOL_RULES.join(", ")}`);
+  }
+  const spread = rule !== "ignore";
+  const separate = rule === "separate";
   const unique = [];
   const seen = new Set();
   for (const team of teams || []) {
@@ -96,6 +133,35 @@ const drawPools = ({
   }
   if (!Number.isFinite(Number(seed))) throw new Error("seed must be a number");
 
+  // School sizes (also the "biggest schools first" order below).
+  const sizeOf = new Map();
+  const nameOf = new Map();
+  for (const t of unique) {
+    const s = schoolOf(t);
+    if (s === null) continue;
+    sizeOf.set(s, (sizeOf.get(s) || 0) + 1);
+    if (t.school_name && !nameOf.has(s)) nameOf.set(s, String(t.school_name));
+  }
+  if (separate) {
+    const tooBig = [...sizeOf.entries()]
+      .filter(([, count]) => count > k)
+      .map(([school, count]) => ({ school, name: nameOf.get(school) || null, count }))
+      .sort((a, b) => b.count - a.count);
+    if (tooBig.length) {
+      const list = tooBig
+        .map((x) => `${x.name || `school #${x.school}`} (${x.count} teams)`)
+        .join(", ");
+      const error = new Error(
+        `Cannot keep every school in separate pools with ${k} pool(s): ${list}. ` +
+          `Use at least ${tooBig[0].count} pools, draw fewer teams of that school, ` +
+          `or relax the school rule.`,
+      );
+      error.code = "SCHOOL_TOO_BIG";
+      error.schools = tooBig;
+      throw error;
+    }
+  }
+
   const rng = mulberry32(Number(seed));
   const small = Math.floor(n / k);
   const bigCount = n % k; // how many pools end with small + 1
@@ -113,34 +179,64 @@ const drawPools = ({
     p.team_ids.length < small ||
     (p.team_ids.length === small && bigTaken() < bigCount);
 
-  const order = [];
-  const place = (team, seeded) => {
+  /**
+   * The pools `team` may go to, best first: fewest seeds (for a seeded team),
+   * fewest of its school (unless schools are ignored), fewest teams. Ties keep
+   * a fresh random pool order drawn on every pick. Under "separate", a pool
+   * that already holds its school is not a candidate at all.
+   */
+  const ranked = (team, seeded) => {
     const school = schoolOf(team);
-    // Ties broken by a fresh random pool order on every pick.
-    const candidates = shuffle(pools, rng).filter(canTake);
-    const score = (p) => [
+    const key = (p) => [
       seeded ? p.seeded_ids.length : 0,
-      spreadSchools && school !== null ? p.schools.get(school) || 0 : 0,
+      spread && school !== null ? p.schools.get(school) || 0 : 0,
       p.team_ids.length,
     ];
-    let best = null;
-    let bestScore = null;
-    for (const p of candidates) {
-      const s = score(p);
-      if (
-        best === null ||
-        s[0] < bestScore[0] ||
-        (s[0] === bestScore[0] &&
-          (s[1] < bestScore[1] || (s[1] === bestScore[1] && s[2] < bestScore[2])))
-      ) {
-        best = p;
-        bestScore = s;
+    return shuffle(pools, rng)
+      .filter(canTake)
+      .filter((p) => !separate || school === null || !p.schools.get(school))
+      .map((p) => ({ p, k: key(p) }))
+      .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2])
+      .map((x) => x.p);
+  };
+
+  const put = (p, team, seeded) => {
+    const school = schoolOf(team);
+    p.team_ids.push(team.id);
+    if (seeded) p.seeded_ids.push(team.id);
+    if (school !== null) p.schools.set(school, (p.schools.get(school) || 0) + 1);
+  };
+  const unput = (p, team, seeded) => {
+    const school = schoolOf(team);
+    p.team_ids.pop();
+    if (seeded) p.seeded_ids.pop();
+    if (school !== null) p.schools.set(school, p.schools.get(school) - 1);
+  };
+
+  /**
+   * Place `queue` in order, each on its best pool. Without "separate" there is
+   * always a candidate, so this never backtracks and is exactly the greedy
+   * draw (same seed -> same pools as before the hard rule existed). Under
+   * "separate" a dead end undoes the latest picks and tries the next pool;
+   * the budget only guards against a pathological search.
+   */
+  const order = [];
+  const placeAll = (queue) => {
+    let budget = 200000;
+    const go = (i) => {
+      if (i === queue.length) return true;
+      if (budget-- <= 0) return false;
+      const { team, seeded } = queue[i];
+      for (const p of ranked(team, seeded)) {
+        put(p, team, seeded);
+        order.push({ team_id: team.id, pool: p.pool, seeded });
+        if (go(i + 1)) return true;
+        order.pop();
+        unput(p, team, seeded);
       }
-    }
-    best.team_ids.push(team.id);
-    if (seeded) best.seeded_ids.push(team.id);
-    if (school !== null) best.schools.set(school, (best.schools.get(school) || 0) + 1);
-    order.push({ team_id: team.id, pool: best.pool, seeded });
+      return false;
+    };
+    return go(0);
   };
 
   const seededSet = new Set((seededIds || []).map(String));
@@ -152,24 +248,27 @@ const drawPools = ({
     unique.filter((t) => !seededSet.has(t.id)),
     rng,
   );
-  if (spreadSchools) {
+  if (spread) {
     // Biggest schools first: a school with as many teams as there are pools
     // can only be spread one per pool if it is placed before the pools fill.
     // The sort is stable, so the random order survives inside each school
     // and between schools of the same size.
-    const sizeOf = new Map();
-    for (const t of unique) {
-      const s = schoolOf(t);
-      if (s !== null) sizeOf.set(s, (sizeOf.get(s) || 0) + 1);
-    }
     others = others
       .map((t, i) => ({ t, i, size: sizeOf.get(schoolOf(t)) || 0 }))
       .sort((a, b) => b.size - a.size || a.i - b.i)
       .map((x) => x.t);
   }
 
-  for (const t of seededTeams) place(t, true);
-  for (const t of others) place(t, false);
+  const queue = [
+    ...seededTeams.map((team) => ({ team, seeded: true })),
+    ...others.map((team) => ({ team, seeded: false })),
+  ];
+  if (!placeAll(queue)) {
+    throw new Error(
+      "Could not find a draw that keeps every school in separate pools; " +
+        "try another seed or more pools.",
+    );
+  }
 
   return {
     pools: pools.map(({ pool, team_ids, seeded_ids }) => ({
@@ -179,6 +278,31 @@ const drawPools = ({
     })),
     order,
   };
+};
+
+/**
+ * Same-school teams sharing a pool -- what "separate" forbids. Used to refuse
+ * saving a hand-edited layout that breaks the rule it was drawn under.
+ *
+ * @param {Array<{pool, team_ids}>} pools
+ * @param {Map<string, string|number|null>} schoolByTeam  team id -> group_id
+ * @returns {Array<{pool, school, team_ids}>}
+ */
+const schoolClashes = (pools, schoolByTeam) => {
+  const out = [];
+  for (const p of pools || []) {
+    const bySchool = new Map();
+    for (const id of p.team_ids || []) {
+      const school = schoolOf({ group_id: schoolByTeam.get(String(id)) });
+      if (school === null) continue;
+      if (!bySchool.has(school)) bySchool.set(school, []);
+      bySchool.get(school).push(id);
+    }
+    for (const [school, ids] of bySchool) {
+      if (ids.length > 1) out.push({ pool: p.pool, school, team_ids: ids });
+    }
+  }
+  return out;
 };
 
 const LABEL_RE = /^[A-Za-z0-9]{1,16}$/;
@@ -219,9 +343,12 @@ const validatePools = (pools) => {
 };
 
 module.exports = {
+  SCHOOL_RULES,
   drawPools,
   mulberry32,
   poolLabel,
   randomSeed,
+  schoolClashes,
+  schoolRuleOf,
   validatePools,
 };

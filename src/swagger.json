@@ -1507,7 +1507,7 @@
                 },
                 "meta": {
                   "type": "object",
-                  "description": "The preview's {seed, spread_schools, seeded_team_ids}, plus edited: true after a hand edit"
+                  "description": "The preview's {seed, school_rule, spread_schools, seeded_team_ids}, plus edited: true after a hand edit. Under school_rule separate, a layout with two teams of one school in a pool is refused (400)"
                 }
               }
             }
@@ -1608,9 +1608,16 @@
                     "type": "integer"
                   }
                 },
+                "school_rule": {
+                  "type": "string",
+                  "enum": ["ignore", "spread", "separate"],
+                  "default": "spread",
+                  "description": "separate = same-school teams never share a pool (400 naming the schools that have more teams than pools); spread = best effort; ignore = schools play no part"
+                },
                 "spread_schools": {
                   "type": "boolean",
-                  "default": true
+                  "default": true,
+                  "description": "Legacy form of school_rule, used only when school_rule is absent (false = ignore, true = spread)"
                 }
               }
             }
@@ -1618,7 +1625,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{seed, pool_count, spread_schools, seeded_team_ids, pools: [{pool, team_ids, seeded_ids}], order: [{team_id, pool, seeded}]}"
+            "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, pools: [{pool, team_ids, seeded_ids}], order: [{team_id, pool, seeded}]}"
           },
           "400": {
             "description": "Impossible input"
@@ -2028,7 +2035,7 @@
         },
         "meta": {
           "type": "object",
-          "description": "{seed, pool_count, spread_schools, seeded_team_ids, edited, drawn_at_sec, drawn_by}; null when never drawn"
+          "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, edited, drawn_at_sec, drawn_by}; null when never drawn"
         },
         "pools": {
           "type": "array",
