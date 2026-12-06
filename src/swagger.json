@@ -33,6 +33,68 @@
             "description": "Server error"
           }
         }
+      },
+      "post": {
+        "summary": "Create a question (one engine game, or one per team for plain practice)",
+        "tags": [
+          "Question"
+        ],
+        "description": "Admin or the owning group's manager. Body: {name, match_id, type: 'hexudon', raw_questions: GameBoard (with startsAt), description?, difficulty?, weight?, bank_id?}. A board needs NO team ids: `agents: [cell, ...]` (3-8 start cells every team shares) is the start layout. When the question is created, `teams[]` is built from the match roster (every rostered team on that layout) and `players` is set to the roster size, so add the teams to the match first. A `teams[]` list is still accepted: kept as-is when it is exactly the roster, otherwise its first non-empty `agents` is the layout and its ids are replaced. `bank_id` records the use of a question-bank board once the question exists.",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "name",
+                "match_id",
+                "raw_questions"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "example": "1.A.1"
+                },
+                "match_id": {
+                  "type": "integer"
+                },
+                "type": {
+                  "type": "string",
+                  "example": "hexudon"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "difficulty": {
+                  "type": "string",
+                  "example": "medium"
+                },
+                "weight": {
+                  "type": "number"
+                },
+                "bank_id": {
+                  "type": "integer"
+                },
+                "raw_questions": {
+                  "$ref": "#/definitions/GameBoard"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The created question; question_data holds the board with teams[] = the match roster"
+          },
+          "400": {
+            "description": "Bad input: duplicated name, empty match roster, a board without a start layout, or the engine's refusal (message passed through)"
+          },
+          "403": {
+            "description": "Not allowed for this match"
+          }
+        }
       }
     },
     "/question/{id}": {
@@ -132,7 +194,7 @@
     "/question/bulk-create": {
       "post": {
         "summary": "Create several questions in one request (ADMIN ONLY)",
-        "description": "ALL-OR-NOTHING: the first failure rolls back every question row AND deletes every engine game the request had already created, so either all of them exist or none do. Entries come in two interchangeable shapes. FLAT -- paste a /game/init board straight into the entry and just add `name`. NESTED -- put the board under `raw_questions`, exactly the single-create body. Question fields given at the top level (or in `defaults`) apply to every entry; per-entry values win. Any `game_id` inside a board is ignored: the question's own id becomes the engine game id. Max 50 entries per request.",
+        "description": "ALL-OR-NOTHING: the first failure rolls back every question row AND deletes every engine game the request had already created, so either all of them exist or none do. Entries come in two interchangeable shapes. FLAT -- paste a /game/init board straight into the entry and just add `name`. NESTED -- put the board under `raw_questions`, exactly the single-create body. Question fields given at the top level (or in `defaults`) apply to every entry; per-entry values win. Any `game_id` inside a board is ignored: the question's own id becomes the engine game id. Max 50 entries per request. A board needs NO team ids: `agents: [cell, ...]` (3-8 start cells every team shares) is the start layout. When the question is created, `teams[]` is built from the match roster (every rostered team on that layout) and `players` is set to the roster size, so add the teams to the match first. A `teams[]` list is still accepted: kept as-is when it is exactly the roster, otherwise its first non-empty `agents` is the layout and its ids are replaced.",
         "tags": [
           "Question"
         ],
@@ -195,21 +257,15 @@
                       }
                     ],
                     "fuelLimits": 118,
-                    "players": 2,
                     "busyThreshold": 3,
                     "jammedThreshold": 8,
-                    "teams": [
-                      {
-                        "team_id": 1,
-                        "agents": [
-                          79,
-                          212,
-                          47,
-                          324
-                        ]
-                      }
-                    ],
-                    "agent_selection_time_limit": 45
+                    "agent_selection_time_limit": 45,
+                    "agents": [
+                      79,
+                      212,
+                      47,
+                      324
+                    ]
                   },
                   {
                     "name": "Round 2",
@@ -242,7 +298,7 @@
             }
           },
           "400": {
-            "description": "Pre-flight rejection, naming the entry: empty/oversized list, missing name, missing/unknown match_id, no board, a board whose teams[] carries no agents template, a match with an empty roster, or a duplicated name (within the batch or against a stored question). Nothing was created.",
+            "description": "Pre-flight rejection, naming the entry: empty/oversized list, missing name, missing/unknown match_id, no board, a board with no start layout (no `agents`, and no teams[] entry with agents), a match with an empty roster, or a duplicated name (within the batch or against a stored question). Nothing was created.",
             "schema": {
               "$ref": "#/definitions/BulkCreateError"
             }
@@ -1227,7 +1283,7 @@
     "/bank/import": {
       "post": {
         "summary": "Import boards from JSON (SUPERADMIN ONLY)",
-        "description": "Body: {boards: [...], difficulty?, note?} or a bare array. Each entry is a /game/init payload (e.g. from `python map_gen.py`) or {name?, difficulty?, seed?, note?, board}. All-or-nothing: one malformed entry stores nothing.",
+        "description": "Body: {boards: [...], difficulty?, note?} or a bare array. Each entry is a /game/init payload (e.g. from `python map_gen.py`) or {name?, difficulty?, seed?, note?, board}. All-or-nothing: one malformed entry stores nothing. Each board is a GameBoard: no team ids needed, `agents: [cell, ...]` is the start layout (a teams[] list is also accepted, its ids ignored). `allow_decorative_islands: true` (freestyle) is kept; anything else about it is dropped.",
         "tags": [
           "Question bank"
         ],
@@ -1245,7 +1301,7 @@
                 "boards": {
                   "type": "array",
                   "items": {
-                    "type": "object"
+                    "$ref": "#/definitions/GameBoard"
                   }
                 },
                 "difficulty": {
@@ -1702,7 +1758,11 @@
                 },
                 "school_rule": {
                   "type": "string",
-                  "enum": ["ignore", "spread", "separate"],
+                  "enum": [
+                    "ignore",
+                    "spread",
+                    "separate"
+                  ],
                   "default": "spread",
                   "description": "separate = same-school teams never share a pool (400 naming the schools that have more teams than pools); spread = best effort; ignore = schools play no part"
                 },
@@ -1905,7 +1965,7 @@
       "required": [
         "name"
       ],
-      "description": "One question. Either put the /game/init board under `raw_questions`, or -- the flat form -- spread its fields (startsAt, daySeconds, daySteps, map, spots, fuelLimits, players, busyThreshold, jammedThreshold, teams, agent_selection_time_limit) directly here alongside `name`. Any key that is not one of the question's own columns is treated as board data, so `name` can never leak into the stored board.",
+      "description": "One question. Either put the /game/init board under `raw_questions`, or -- the flat form -- spread its fields (startsAt, daySeconds, daySteps, map, spots, fuelLimits, busyThreshold, jammedThreshold, agents, agent_selection_time_limit -- see GameBoard; no team ids needed) directly here alongside `name`. Any key that is not one of the question's own columns is treated as board data, so `name` can never leak into the stored board.",
       "properties": {
         "name": {
           "type": "string",
@@ -2116,7 +2176,7 @@
         },
         "board": {
           "type": "object",
-          "description": "A /game/init body without game_id/startsAt and with ONE template team: {daySeconds, daySteps, map, spots, fuelLimits, players: 1, busyThreshold, jammedThreshold, teams: [{team_id: 'template', agents}], agent_selection_time_limit}"
+          "description": "Stored GameBoard: the /game/init fields without game_id/startsAt, the start layout kept as ONE template team (teams: [{team_id: 'template', agents}], players: 1). The template id is never used: questions get the match roster."
         }
       }
     },
@@ -2190,6 +2250,144 @@
               }
             }
           }
+        }
+      }
+    },
+    "GameBoard": {
+      "type": "object",
+      "description": "A HEXUDON board as the team-manager accepts it (the engine's /game/init body without game_id). A board needs NO team ids: `agents: [cell, ...]` (3-8 start cells every team shares) is the start layout. When the question is created, `teams[]` is built from the match roster (every rostered team on that layout) and `players` is set to the roster size, so add the teams to the match first. A `teams[]` list is still accepted: kept as-is when it is exactly the roster, otherwise its first non-empty `agents` is the layout and its ids are replaced.",
+      "required": [
+        "daySeconds",
+        "daySteps",
+        "map",
+        "spots",
+        "fuelLimits",
+        "busyThreshold",
+        "jammedThreshold",
+        "agents"
+      ],
+      "properties": {
+        "startsAt": {
+          "type": "number",
+          "description": "Day 1's opening, epoch seconds (set by the creator; not stored in the bank)"
+        },
+        "daySeconds": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "example": [
+            45,
+            45,
+            45,
+            45
+          ]
+        },
+        "daySteps": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "example": [
+            40,
+            40,
+            44,
+            44
+          ]
+        },
+        "map": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "example": 16
+            },
+            "height": {
+              "type": "integer",
+              "example": 16
+            },
+            "cells": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "description": "height x width; 0 Plain, 1 Road, 2 Mountain, 3 Pond"
+            }
+          }
+        },
+        "spots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "pos": {
+                "type": "integer"
+              },
+              "brand": {
+                "type": "integer"
+              },
+              "stocks": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "fuelLimits": {
+          "type": "integer",
+          "example": 80
+        },
+        "busyThreshold": {
+          "type": "integer",
+          "example": 2
+        },
+        "jammedThreshold": {
+          "type": "integer",
+          "example": 4
+        },
+        "agent_selection_time_limit": {
+          "type": "number",
+          "example": 30
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "example": [
+            17,
+            18,
+            33
+          ],
+          "description": "The start layout every team shares (3-8 cells). No team ids needed."
+        },
+        "teams": {
+          "type": "array",
+          "description": "Optional, legacy /game/init shape. Built from the match roster when the question is created.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "team_id": {
+                "type": "string"
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "players": {
+          "type": "integer",
+          "description": "Optional: set to the roster size when the question is created."
+        },
+        "allow_decorative_islands": {
+          "type": "boolean",
+          "description": "Freestyle map: Pond-locked islands allowed; only every start cell and spot must be connected. Default false (the official rule: every non-Pond cell reachable)."
         }
       }
     }
