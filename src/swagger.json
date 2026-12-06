@@ -2005,6 +2005,10 @@
           "type": "integer",
           "description": "sum(daySeconds) + agent_selection_time_limit: how long one game on it lasts"
         },
+        "freestyle": {
+          "type": "boolean",
+          "description": "The board sets `allow_decorative_islands: true` (a freestyle map: Pond-locked islands allowed, only start cells and spots must be connected). Kept from an imported /game/init body only when exactly true."
+        },
         "note": {
           "type": "string"
         },

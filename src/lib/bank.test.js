@@ -97,8 +97,23 @@ test("summary columns", () => {
     agents: 3,
     spots: 3,
     brands: 2,
+    freestyle: false,
     duration_seconds: 150 + 30,
   });
+});
+
+test("freestyle flag: kept only when true, summarised as a column", () => {
+  const on = normalizeBankBoard({ ...generated(), allow_decorative_islands: true }).board;
+  assert.strictEqual(on.allow_decorative_islands, true);
+  assert.strictEqual(summarizeBoard(on).freestyle, true);
+  for (const value of [false, "true", 1, undefined]) {
+    const off = normalizeBankBoard({ ...generated(), allow_decorative_islands: value }).board;
+    assert.ok(!("allow_decorative_islands" in off), String(value));
+    assert.strictEqual(summarizeBoard(off).freestyle, false);
+  }
+  // A question cut from a freestyle board still carries the flag to /game/init.
+  const q = boardForQuestion(on, 1700000000);
+  assert.strictEqual(q.allow_decorative_islands, true);
 });
 
 test("chained start times leave the gap plus the next window", () => {

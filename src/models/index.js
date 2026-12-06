@@ -224,6 +224,10 @@ const ADDED_COLUMNS = [
   // of how the round was drawn (seed, settings, when).
   "ALTER TABLE `match` ADD COLUMN `pool` VARCHAR(16) NULL",
   "ALTER TABLE `round` ADD COLUMN `draw_meta` TEXT NULL",
+  // Freestyle boards (2026-12-06): the bank's copy of the board's
+  // `allow_decorative_islands`. Every board stored before this dropped the
+  // flag, so 0 is right for existing rows.
+  "ALTER TABLE `question_bank` ADD COLUMN `freestyle` TINYINT(1) NOT NULL DEFAULT 0",
 ];
 
 const migrated = sequelize.sync().then(async () => {

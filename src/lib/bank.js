@@ -22,6 +22,10 @@ const BOARD_FIELDS = [
   "busyThreshold",
   "jammedThreshold",
   "agent_selection_time_limit",
+  // A "freestyle" board (engine flag): Pond-locked decorative islands are
+  // allowed, only the start cells and spots must be connected. Without it the
+  // engine refuses such a board at /game/init ("map is disconnected").
+  "allow_decorative_islands",
 ];
 
 const isIntArray = (v) => Array.isArray(v) && v.length > 0 && v.every(Number.isFinite);
@@ -80,6 +84,9 @@ const normalizeBankBoard = (payload) => {
   for (const key of BOARD_FIELDS) {
     if (payload[key] !== undefined) board[key] = payload[key];
   }
+  // Only a real `true` opts out of the official connectivity rule; anything
+  // else is dropped so the board stays strict.
+  if (board.allow_decorative_islands !== true) delete board.allow_decorative_islands;
   board.players = 1;
   board.teams = [{ team_id: TEMPLATE_TEAM_ID, agents: [...template] }];
   // Deep copy: the stored board must not share structure with the request.
@@ -103,6 +110,7 @@ const summarizeBoard = (board) => {
     agents: board?.teams?.[0]?.agents?.length ?? null,
     spots: Array.isArray(board?.spots) ? board.spots.length : null,
     brands: brands.size || null,
+    freestyle: board?.allow_decorative_islands === true,
     duration_seconds: Math.round(
       daySeconds.reduce((sum, s) => sum + (Number(s) || 0), 0) +
         selectionSecondsOf(board),

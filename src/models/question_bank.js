@@ -57,6 +57,9 @@ QuestionBank.init(
     // Sum of daySeconds + the agent-selection window: how long one game on
     // this board occupies the schedule. Used to chain start times.
     duration_seconds: { type: DataTypes.INTEGER, allowNull: true },
+    // The board sets `allow_decorative_islands` (a "freestyle" map: some
+    // non-Pond cells may be unreachable). Copied out like the columns above.
+    freestyle: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     board: {
       type: DataTypes.TEXT("long"),
       allowNull: false,
