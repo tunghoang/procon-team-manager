@@ -1,11 +1,17 @@
 const jwt = require("jsonwebtoken");
 const { Op } = require("sequelize");
-const { Team, Match, Group } = require("../models");
+const { Team, Match, Group, sequelize } = require("../models");
 const { comparePassword, encryptPassword } = require("../lib/encrypt");
 const useController = require("../lib/useController");
 const { getFilter } = require("../lib/common");
 const { isSuperAdmin, isManager, managerGroupId } = require("../lib/scope");
 const { groupMoveConflict } = require("../lib/groupRoster");
+const {
+  DEFAULT_PASSWORD_LENGTH,
+  credentialsCsv,
+  parseTeamCsv,
+  planBulkTeams,
+} = require("../lib/teamBulk");
 const { get, update, create, remove } = useController(Team);
 
 const filterField = {
@@ -232,6 +238,141 @@ const createTeam = async (req, res) => {
   }
 };
 
+/** bcrypt is slow on purpose (~70 ms a hash); run a few at a time. */
+const hashAll = async (passwords, width = 8) => {
+  const out = new Array(passwords.length);
+  for (let i = 0; i < passwords.length; i += width) {
+    const chunk = passwords.slice(i, i + width);
+    const hashed = await Promise.all(chunk.map((p) => encryptPassword(p)));
+    hashed.forEach((h, j) => {
+      out[i + j] = h;
+    });
+  }
+  return out;
+};
+
+/**
+ * POST /team/bulk -- create many team accounts at once (SUPERADMIN ONLY).
+ *
+ * Body: `teams: [{name, account?, password?, group?, group_id?, group_role?}]`
+ * or `csv: "name,account,password,group
+..."` (header row required; only
+ * `name` is mandatory), plus `create_groups` (create a `group` name that does
+ * not exist yet), `password_length` (generated passwords, default 10) and
+ * `dry_run` (check only).
+ *
+ * `account` defaults to the name; a missing password is generated. Never an
+ * admin. All or nothing (lib/teamBulk.js): 400 with every problem by row, or
+ * 201 with the created teams, their passwords (the only time a generated one
+ * is ever shown) and the same as a CSV sheet to hand out.
+ */
+const bulkCreateTeams = async (req, res) => {
+  try {
+    const body = req.body || {};
+    let entries = body.teams;
+    if (typeof body.csv === "string") {
+      if (Array.isArray(body.teams)) {
+        return res.status(400).json({ message: "send either teams or csv, not both" });
+      }
+      const parsed = parseTeamCsv(body.csv);
+      if (parsed.problems.length) {
+        return res.status(400).json({ message: parsed.problems[0], problems: parsed.problems });
+      }
+      entries = parsed.rows;
+    }
+
+    const [existingTeams, groups] = await Promise.all([
+      Team.findAll({ attributes: ["name", "account"], raw: true }),
+      Group.findAll({ attributes: ["id", "name"], raw: true }),
+    ]);
+    const plan = planBulkTeams({
+      entries,
+      existingTeams,
+      groups,
+      createGroups: body.create_groups === true,
+      passwordLength: body.password_length ?? DEFAULT_PASSWORD_LENGTH,
+    });
+    if (plan.problems.length) {
+      const head = plan.problems.slice(0, 5).join("; ");
+      const more = plan.problems.length > 5 ? ` (+${plan.problems.length - 5} more)` : "";
+      return res.status(400).json({
+        message: `Nothing was created: ${head}${more}`,
+        problems: plan.problems,
+      });
+    }
+
+    if (body.dry_run === true) {
+      return res.status(200).json({
+        dry_run: true,
+        count: plan.teams.length,
+        groups_to_create: plan.newGroups,
+        teams: plan.teams.map(({ password: _omit, ...rest }) => rest),
+      });
+    }
+
+    const hashes = await hashAll(plan.teams.map((t) => t.password));
+    const transaction = await sequelize.transaction();
+    let created;
+    let groupsCreated = [];
+    try {
+      const newIds = new Map();
+      for (const name of plan.newGroups) {
+        const group = await Group.create({ name, description: null }, { transaction });
+        newIds.set(name.trim().toLowerCase(), group.id);
+        groupsCreated.push({ id: group.id, name: group.name });
+      }
+      const rows = plan.teams.map((t, i) => ({
+        name: t.name,
+        account: t.account,
+        password: hashes[i],
+        is_admin: false,
+        group_id: t.group_id ?? (t.group_name ? newIds.get(t.group_name.toLowerCase()) : null),
+        group_role: t.group_role,
+      }));
+      await Team.bulkCreate(rows, { transaction });
+      // Read the ids back by account rather than trusting bulkCreate's.
+      const saved = await Team.findAll({
+        where: { account: rows.map((r) => r.account) },
+        attributes: ["id", "account", "group_id"],
+        transaction,
+      });
+      await transaction.commit();
+      const idByAccount = new Map(saved.map((t) => [t.account.toLowerCase(), t]));
+      created = plan.teams.map((t) => {
+        const row = idByAccount.get(t.account.toLowerCase());
+        return {
+          id: row?.id ?? null,
+          name: t.name,
+          account: t.account,
+          password: t.password,
+          generated_password: t.generated,
+          group_id: row?.group_id ?? null,
+          group_name: t.group_name,
+          group_role: t.group_role,
+        };
+      });
+    } catch (error) {
+      await transaction.rollback();
+      if (error.name === "SequelizeUniqueConstraintError") {
+        // Someone created a clashing name/account between the check and now.
+        return res.status(409).json({
+          message: `Nothing was created: ${error.errors?.[0]?.message || "a name or account is already taken"}`,
+        });
+      }
+      throw error;
+    }
+
+    return res.status(201).json({
+      created: created.length,
+      groups_created: groupsCreated,
+      teams: created,
+      csv: credentialsCsv(created),
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 /**
  * PUT /team/password  { current_password, password } -- change YOUR OWN password.
  *
@@ -283,6 +424,7 @@ const changePassword = async (req, res) => {
 module.exports = {
   signin,
   createTeam,
+  bulkCreateTeams,
   getTeams,
   getTeam,
   updateTeam,

@@ -915,6 +915,98 @@
         }
       }
     },
+    "/team/bulk": {
+      "post": {
+        "summary": "Create many team accounts at once (SUPERADMIN ONLY)",
+        "tags": [
+          "Team"
+        ],
+        "description": "All or nothing. Send `teams` (JSON) or `csv` (header row required; columns name, account, password, group, group_id, group_role -- only name is mandatory). `account` defaults to the name; a missing password is generated (`password_length`, default 10, unambiguous characters). A group is given by `group_id` or by name (case-insensitive); with `create_groups: true` an unknown group name is created. Names/accounts are checked case-insensitively against each other and the table. `dry_run: true` only checks. Never creates an admin.",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "teams": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "example": "UET 1"
+                      },
+                      "account": {
+                        "type": "string",
+                        "example": "uet1"
+                      },
+                      "password": {
+                        "type": "string"
+                      },
+                      "group": {
+                        "type": "string",
+                        "example": "UET"
+                      },
+                      "group_id": {
+                        "type": "integer"
+                      },
+                      "group_role": {
+                        "type": "string",
+                        "enum": [
+                          "member",
+                          "manager"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "csv": {
+                  "type": "string",
+                  "example": "name,account,password,group\nUET 1,uet1,,UET"
+                },
+                "create_groups": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "password_length": {
+                  "type": "integer",
+                  "default": 10,
+                  "minimum": 6,
+                  "maximum": 64
+                },
+                "dry_run": {
+                  "type": "boolean",
+                  "default": false
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "dry_run: {dry_run, count, groups_to_create, teams (no passwords)}"
+          },
+          "201": {
+            "description": "{created, groups_created: [{id, name}], teams: [{id, name, account, password, generated_password, group_id, group_name, group_role}], csv} -- the only time a generated password is shown"
+          },
+          "400": {
+            "description": "Nothing was created: {message, problems: [one per row problem]}"
+          },
+          "403": {
+            "description": "Not a superadmin"
+          },
+          "409": {
+            "description": "A name/account was taken concurrently; nothing was created"
+          }
+        }
+      }
+    },
     "/team/signin": {
       "post": {
         "summary": "Sign in",

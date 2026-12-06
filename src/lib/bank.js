@@ -28,6 +28,28 @@ const BOARD_FIELDS = [
   "allow_decorative_islands",
 ];
 
+/**
+ * The start layout of a board -- the cells every team's agents start on (the
+ * docs require one identical layout for all teams), so NO team ids are needed:
+ *
+ *   - top-level `agents: [cell, ...]` (preferred for a stored/pasted board), or
+ *   - the first `teams[]` entry with a non-empty `agents` list (the /game/init
+ *     shape, e.g. straight out of the generator; its team_id is ignored).
+ *
+ * The real teams are filled in from the match roster when a question is
+ * created (controllers/question.js#applyMatchRoster).
+ *
+ * @returns {number[]|null}
+ */
+const startLayoutOf = (payload) => {
+  if (Array.isArray(payload?.agents) && payload.agents.length) return payload.agents;
+  return (
+    (Array.isArray(payload?.teams) ? payload.teams : []).find(
+      (team) => Array.isArray(team?.agents) && team.agents.length,
+    )?.agents ?? null
+  );
+};
+
 const isIntArray = (v) => Array.isArray(v) && v.length > 0 && v.every(Number.isFinite);
 
 /**
@@ -70,11 +92,11 @@ const normalizeBankBoard = (payload) => {
   for (const key of ["fuelLimits", "busyThreshold", "jammedThreshold"]) {
     if (!Number.isFinite(payload[key])) problems.push(`${key} must be a number`);
   }
-  const template = (Array.isArray(payload.teams) ? payload.teams : []).find(
-    (team) => Array.isArray(team?.agents) && team.agents.length,
-  )?.agents;
+  const template = startLayoutOf(payload);
   if (!template) {
-    problems.push("teams must hold at least one entry with a non-empty agents list");
+    problems.push(
+      "the start layout is missing: give agents: [cell, ...] (3-8 start cells; no team ids needed)",
+    );
   } else if (template.length < 3 || template.length > 8) {
     problems.push("a team has 3-8 agents");
   }
@@ -174,6 +196,7 @@ const batchNames = (count, prefix = "", start = 1) =>
 
 module.exports = {
   TEMPLATE_TEAM_ID,
+  startLayoutOf,
   batchNames,
   boardForQuestion,
   chainStartTimes,

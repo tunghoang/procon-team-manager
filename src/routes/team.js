@@ -3,6 +3,7 @@ const { requireAdmin } = require("../middleware/authenticate");
 const {
   getTeams,
   createTeam,
+  bulkCreateTeams,
   signin,
   getTeam,
   updateTeam,
@@ -21,6 +22,7 @@ router.route("/password").put(changePassword);
 
 router.all("*", requireAdmin);
 router.route("/").post(createTeam);
+router.route("/bulk").post(bulkCreateTeams);
 router.route("/:id").put(updateTeam).delete(removeTeam);
 
 module.exports = router;

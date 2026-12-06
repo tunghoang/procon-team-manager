@@ -11,6 +11,7 @@ const {
   boardForQuestion,
   chainStartTimes,
   normalizeBankBoard,
+  startLayoutOf,
   summarizeBoard,
 } = require("./bank");
 
@@ -86,6 +87,19 @@ test("normalize refuses broken shapes with a reason each", () => {
   assert.match(normalizeBankBoard(twoAgents).problems.join(), /3-8/);
   const noFuel = { ...generated(), fuelLimits: "x" };
   assert.match(normalizeBankBoard(noFuel).problems.join(), /fuelLimits/);
+});
+
+test("a board needs no team ids: top-level agents is the start layout", () => {
+  const { teams: _drop, players: _p, ...bare } = generated();
+  const { board, problems } = normalizeBankBoard({ ...bare, agents: [0, 3, 4] });
+  assert.deepStrictEqual(problems, []);
+  assert.deepStrictEqual(board.teams, [{ team_id: TEMPLATE_TEAM_ID, agents: [0, 3, 4] }]);
+  assert.ok(!("agents" in board));
+  // top-level agents wins over a teams[] entry; teams[] alone still works
+  assert.deepStrictEqual(startLayoutOf({ agents: [1, 2, 3], teams: [{ agents: [4, 5, 6] }] }), [1, 2, 3]);
+  assert.deepStrictEqual(startLayoutOf({ teams: [{ agents: [] }, { agents: [4, 5, 6] }] }), [4, 5, 6]);
+  assert.strictEqual(startLayoutOf({}), null);
+  assert.match(normalizeBankBoard(bare).problems.join(), /agents: \[cell/);
 });
 
 test("summary columns", () => {

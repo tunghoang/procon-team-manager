@@ -46,6 +46,7 @@ const {
   batchNames,
   boardForQuestion,
   chainStartTimes,
+  startLayoutOf,
 } = require("../lib/bank");
 
 const include = [
@@ -159,8 +160,11 @@ const cloneBoard = (raw) => {
  *   - anything else: rebuilt from the roster, reusing the first usable
  *     `agents` list as the shared template.
  *
- * `players` is left alone on purpose: the engine takes it on input but derives
- * the real value from `len(teams)` (game_service.py), so it is cosmetic here.
+ * The board itself needs NO team ids: a top-level `agents: [cell, ...]` is
+ * enough (lib/bank.js#startLayoutOf); it is folded into `teams[]` here and
+ * removed. `players` is set to the roster size: the engine requires the field
+ * on input but derives the real value from `len(teams)` (game_service.py), so a
+ * board that left it out must not be refused for it.
  *
  * @returns {Promise<string|null>} a 400 message, or null when the board is fine
  */
@@ -184,21 +188,26 @@ const applyMatchRoster = async (raw, match) => {
     pastedIds.length === rosterIds.length &&
     new Set(pastedIds).size === pastedIds.length &&
     pastedIds.every((id) => rosterSet.has(id));
-  if (sameRoster) return null;
+  if (sameRoster) {
+    delete raw.agents;
+    raw.players = pasted.length;
+    return null;
+  }
 
-  const template = pasted.find(
-    (team) => Array.isArray(team?.agents) && team.agents.length,
-  )?.agents;
+  const template = startLayoutOf(raw);
   if (!template) {
     return (
-      "the board needs at least one teams[] entry with a non-empty agents " +
-      "list: it is the start layout every team shares"
+      "the board has no start layout: give agents: [cell, ...] (the start " +
+      "cells every team shares; no team ids needed -- the match roster is " +
+      "filled in here)"
     );
   }
   raw.teams = rosterIds.map((teamId) => ({
     team_id: teamId,
     agents: [...template],
   }));
+  delete raw.agents; // folded into teams[]; not an engine field
+  raw.players = raw.teams.length;
   return null;
 };
 
@@ -1051,7 +1060,7 @@ const runBulkCreate = async (auth, merged) => {
       return reply(400, {
         message:
           `${at}: no board found -- put the /game/init fields (map, spots, ` +
-          `daySteps, teams, ...) directly in the entry or under raw_questions`,
+          `daySteps, agents, ...) directly in the entry or under raw_questions`,
       });
     }
     // The (name, match_id) unique key would reject this at INSERT time anyway;
