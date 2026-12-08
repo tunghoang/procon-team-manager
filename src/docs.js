@@ -47,5 +47,10 @@ const OPTIONS = {
 };
 
 module.exports = function (docsPath, app) {
+  // The raw OpenAPI document (/docs.json, i.e. /manager/docs.json through
+  // nginx): a JSON view in the browser, or an import into Postman / a client
+  // generator. Registered before the UI; Express' "/docs" mount does not match
+  // "/docs.json", so the two never collide.
+  app.get(`${docsPath}.json`, (req, res) => res.json(swaggerDocs));
   app.use(docsPath, swaggerUi.serve, swaggerUi.setup(swaggerDocs, OPTIONS));
 };

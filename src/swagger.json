@@ -2315,6 +2315,37 @@
                 }
               },
               "description": "height x width; 0 Plain, 1 Road, 2 Mountain, 3 Pond"
+            },
+            "highlight_cells": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "description": "Display only: cells of a region to outline (e.g. a country's territory). Kept by the engine and served back in `map`."
+            },
+            "highlight_border": {
+              "type": "array",
+              "description": "Display only: the region's outer hex edges, one entry per border cell; `edges` are directions 0-5 (0=UL, 1=UR, 2=R, 3=LR, 4=LL, 5=L). Derived from highlight_cells by the web when absent.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "pos": {
+                    "type": "integer",
+                    "example": 108
+                  },
+                  "edges": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "example": [
+                      0,
+                      1,
+                      5
+                    ]
+                  }
+                }
+              }
             }
           }
         },
@@ -2331,6 +2362,12 @@
               },
               "stocks": {
                 "type": "integer"
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 80,
+                "example": "Hà Nội",
+                "description": "Display only: the place this spot stands for (the city on country maps). Served back only where set; shown under the spot on the board."
               }
             }
           }
