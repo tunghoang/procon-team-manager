@@ -256,13 +256,14 @@ test("validatePools", () => {
 });
 
 // The national round on vku: 24 teams, 16 schools (group ids), 6 pools of 4.
-// IUH = 10, PTIT = 13, UET = 14 (two teams each).
+// IUH = 10, PTIT = 13, UET = 14, HaUI = 5 (two teams each).
 const NATIONAL = [1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 10, 11, 12, 12, 13, 13, 14, 14, 15, 16]
   .map((g, i) => ({ id: i + 1, group_id: g, school_name: `S${g}` }));
 const NATIONAL_PAIRS = [
   { a: 10, b: 13, rule: "together" },
   { a: 14, b: 10, rule: "apart" },
   { a: 14, b: 13, rule: "apart" },
+  { a: 14, b: 5, rule: "apart" },
 ];
 const schoolsIn = (pool, teams) =>
   new Set(pool.team_ids.map((id) => String(teams.find((t) => String(t.id) === String(id)).group_id)));
@@ -281,7 +282,7 @@ test("school pairs: together and apart always hold (national layout, many seeds)
         for (const p of r.pools) {
           const has = schoolsIn(p, NATIONAL);
           assert.strictEqual(has.has("10"), has.has("13"), `seed ${seed}: IUH without PTIT`);
-          assert.ok(!(has.has("14") && (has.has("10") || has.has("13"))), `seed ${seed}: UET meets`);
+          assert.ok(!(has.has("14") && (has.has("10") || has.has("13") || has.has("5"))), `seed ${seed}: UET meets`);
           if (has.has("10")) paired += 1;
           if (schoolRule === "separate") assert.strictEqual(has.size, p.team_ids.length);
         }
@@ -374,15 +375,16 @@ test("normalizePairs / pairsForJson / pairViolations", () => {
 });
 
 test("resolvePairs: the fixed pairs by school name, only schools present", () => {
-  const named = NATIONAL.map((t) => ({ ...t, school_name: { 10: "IUH", 13: "ptit ", 14: "UET" }[t.group_id] || t.school_name }));
+  const named = NATIONAL.map((t) => ({ ...t, school_name: { 5: "HaUI", 10: "IUH", 13: "ptit ", 14: "UET" }[t.group_id] || t.school_name }));
   assert.deepStrictEqual(resolvePairs(FIXED_SCHOOL_PAIRS, named), [
     { a: "10", b: "13", rule: "together" },
     { a: "14", b: "10", rule: "apart" },
     { a: "14", b: "13", rule: "apart" },
+    { a: "14", b: "5", rule: "apart" },
   ]);
-  // No PTIT in this draw: only UET|IUH is left.
+  // No PTIT and no HaUI in this draw: only UET|IUH is left.
   assert.deepStrictEqual(
-    resolvePairs(FIXED_SCHOOL_PAIRS, named.filter((t) => t.group_id !== 13)),
+    resolvePairs(FIXED_SCHOOL_PAIRS, named.filter((t) => t.group_id !== 13 && t.group_id !== 5)),
     [{ a: "14", b: "10", rule: "apart" }],
   );
   assert.deepStrictEqual(resolvePairs(FIXED_SCHOOL_PAIRS, NATIONAL), []);

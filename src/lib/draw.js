@@ -79,7 +79,7 @@ const PAIR_RULES = ["together", "apart"];
 
 /**
  * The organiser's school pairs, applied to EVERY draw (national round 2026):
- * IUH always meets PTIT; UET (the host) never meets IUH or PTIT. By school
+ * IUH always meets PTIT; UET (the host) never meets IUH, PTIT or HaUI. By school
  * (group) name, case-insensitive; a pair whose two schools are not both in a
  * draw is skipped. Change it here -- there is no UI for it on purpose.
  */
@@ -87,6 +87,7 @@ const FIXED_SCHOOL_PAIRS = [
   { a: "IUH", b: "PTIT", rule: "together" },
   { a: "UET", b: "IUH", rule: "apart" },
   { a: "UET", b: "PTIT", rule: "apart" },
+  { a: "UET", b: "HaUI", rule: "apart" },
 ];
 
 const nameKey = (name) => String(name ?? "").trim().toUpperCase();
