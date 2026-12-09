@@ -29,6 +29,7 @@ const {
   // shared pool, so nothing here nests a second one around it.
   pooled,
   setGroupOnMatchGames,
+  setLockOnMatchGames,
 } = require("../lib/engineGames");
 // `update`/`remove` are handled inline here: both have to reach the engine
 // (group re-stamp, game cleanup) and report what happened, which the shared
@@ -55,6 +56,9 @@ const { getAll, create } = useController(Match);
 // last writer would drop the teams the others had just appended.
 const syncTeamsToGames = async (matchId, teamsToAdd) => {
   const questions = await Question.findAll({ where: { match_id: matchId } });
+  // A new solo practice game inherits the match's lock (inactive = locked).
+  const matchRow = await Match.findByPk(matchId, { attributes: ["id", "is_active"] });
+  const locked = !matchRow?.is_active;
   const usable = [];
   for (const question of questions) {
     let data;
@@ -100,6 +104,7 @@ const syncTeamsToGames = async (matchId, teamsToAdd) => {
             players: 1,
             is_practice: true,
             no_reset: false,
+            locked,
           },
           // An unreachable engine must not hold a roster edit open forever.
           ...ENGINE_REQUEST,
@@ -450,6 +455,8 @@ const MATCH_UPDATE_FIELDS = [
   "start_time",
   "end_time",
   "is_active",
+  // Scheduled opening (lib/autoActivate.js): epoch seconds, becomes active then.
+  "activate_at_sec",
   "is_practice",
   "no_reset",
   "round_id",
@@ -506,7 +513,20 @@ const updateMatch = async (req, res) => {
       if (before !== body.group_id) newGroupId = body.group_id;
     }
 
+    const wasActive = !!match.is_active;
+    // Scheduled opening, epoch SECONDS or null (lib/autoActivate.js).
+    if ("activate_at_sec" in body) {
+      const raw = body.activate_at_sec;
+      const sec = raw === "" || raw == null ? null : Number(raw);
+      if (sec !== null && !(Number.isInteger(sec) && sec > 0)) {
+        return res.status(400).json({ message: "activate_at_sec must be epoch seconds or null" });
+      }
+      body.activate_at_sec = sec;
+    }
+    // An active match has nothing left to open: drop any scheduled opening.
+    if ("is_active" in body && body.is_active) body.activate_at_sec = null;
     await match.update(body);
+    const activeChanged = "is_active" in body && !!match.is_active !== wasActive;
 
     // The engine stores the owning group ON THE GAME and treats that group's
     // manager as its admin, so a re-homed match whose games still carry the old
@@ -514,6 +534,22 @@ const updateMatch = async (req, res) => {
     // the old one still in charge). Best effort, reported rather than thrown:
     // the DB change is already committed.
     let gameSync;
+    // Teams may only play a match that is active: its games are locked on the
+    // engine while it is not (lib/engineGames.js#setLockOnMatchGames).
+    if (activeChanged) {
+      const lockSync = await setLockOnMatchGames([match.id], !match.is_active);
+      const failed = lockSync.filter((row) => !row.ok);
+      if (failed.length) {
+        return res.status(502).json({
+          message:
+            `Match updated, but ${failed.length} game(s) could not be ` +
+            `${match.is_active ? "unlocked" : "locked"} on the engine. Retry to sync them.`,
+          id: match.id,
+          game_sync: lockSync,
+        });
+      }
+      gameSync = lockSync;
+    }
     if (newGroupId !== undefined) {
       gameSync = await setGroupOnMatchGames([match.id], newGroupId);
       const failed = gameSync.filter((row) => !row.ok);

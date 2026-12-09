@@ -17,6 +17,8 @@ require("./docs.js")("/docs", app);
 require("./jobqueue.js");
 // Per-question auto-reset cron (admin-configured interval; 0 = off for all).
 require("./lib/autoReset.js").startAutoResetCron();
+// Scheduled match openings (match.activate_at_sec).
+require("./lib/autoActivate.js").startAutoActivateCron();
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || "localhost";

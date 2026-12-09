@@ -237,6 +237,28 @@ const setGameGroup = async (gameId, groupId, authHeader = engineAuthHeader()) =>
   );
 
 /**
+ * Lock (or unlock) a game for TEAMS: the engine refuses every team call to a
+ * locked game. Kept equal to "the game's match is not active".
+ */
+const setGameLock = async (gameId, locked, authHeader = engineAuthHeader()) =>
+  engineCall(gameId, () =>
+    got.post(`${getServiceApi()}/game/lock`, {
+      headers: { Authorization: authHeader },
+      json: { game_id: String(gameId), locked: !!locked },
+      ...ENGINE_REQUEST,
+    }),
+  );
+
+/** Lock or unlock every engine game of these matches. One row per game. */
+const setLockOnMatchGames = async (matchIds, locked) => {
+  const questions = await questionsForMatchIds(matchIds);
+  const gameIds = await engineGameIdsForQuestions(questions);
+  if (!gameIds.length) return [];
+  const authHeader = engineAuthHeader();
+  return pooled(gameIds, (id) => setGameLock(id, locked, authHeader));
+};
+
+/**
  * Wipe a game back to agent selection. `startsAt` (epoch seconds) re-anchors a
  * TIMED match's whole schedule to a new Day 1; practice games are self-paced
  * and are reset without one.
@@ -350,5 +372,7 @@ module.exports = {
   resetGameOnEngine,
   rosterTeamIdsForMatch,
   setGameGroup,
+  setGameLock,
   setGroupOnMatchGames,
+  setLockOnMatchGames,
 };

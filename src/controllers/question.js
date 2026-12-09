@@ -228,8 +228,11 @@ const initEngineGames = async (
   noReset,
   authHeader,
   created = [],
+  // The match is not active yet: the engine refuses its TEAMS until the match
+  // is activated (POST /game/lock, controllers/match.js#updateMatch).
+  locked = false,
 ) => {
-  const base = { ...raw };
+  const base = { ...raw, locked: !!locked };
   delete base.game_id;
 
   if (isPractice && !noReset) {
@@ -333,7 +336,9 @@ const getQuestions = async (req, res) => {
               `SELECT * FROM team_match where team_id = :teamId and match_id = :matchId`,
               { replacements: { teamId, matchId: item.match_id }, type: QueryTypes.SELECT },
             );
-            if (team.length) return redactQuestionForTeam(item);
+            // A match that is not active is invisible to teams (its games
+            // are locked on the engine too -- lib/engineGames.js).
+            if (team.length && item.match?.is_active) return redactQuestionForTeam(item);
             return null;
           }),
         )
@@ -373,7 +378,8 @@ const getQuestion = async (req, res) => {
       { replacements: { teamId, matchId: question.match_id }, type: QueryTypes.SELECT },
     );
 
-    if (!team.length) {
+    // Not rostered, or the match is not active yet: the same "not found".
+    if (!team.length || !question.match?.is_active) {
       return res.status(404).json({
         message: "Question not found",
       });
@@ -856,6 +862,7 @@ const createQuestion = async (req, res) => {
         noReset,
         authHeader,
         createdGameIds,
+        !match.is_active,
       );
 
       await transaction.commit();
@@ -1163,6 +1170,7 @@ const runBulkCreate = async (auth, merged) => {
         noReset,
         authHeader,
         createdGameIds,
+        !matchesById.get(q.match_id)?.is_active,
       );
       created.push(question);
     }

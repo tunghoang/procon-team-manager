@@ -243,6 +243,8 @@ const ADDED_COLUMNS = [
   "ALTER TABLE `team` ADD COLUMN `group_id` INT NULL",
   "ALTER TABLE `team` ADD COLUMN `group_role` VARCHAR(16) NOT NULL DEFAULT 'member'",
   "ALTER TABLE `match` ADD COLUMN `group_id` INT NULL",
+  // Scheduled opening of a match (lib/autoActivate.js), epoch seconds.
+  "ALTER TABLE `match` ADD COLUMN `activate_at_sec` BIGINT NULL",
   // Draw / pools (2026-11-27). `question_bank` and `round_pool` are new tables
   // that sync() creates; these are the columns on existing tables. `pool` is
   // the draw label a match was created for ("A"), `draw_meta` the JSON record

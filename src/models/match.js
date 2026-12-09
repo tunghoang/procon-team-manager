@@ -29,6 +29,15 @@ Match.init(
       type: DataTypes.BOOLEAN,
       defaultValue: false,
     },
+    // Scheduled opening: when set (epoch SECONDS, like question.auto_reset_at_sec
+    // -- DATETIME had a timezone skew), lib/autoActivate.js turns the match
+    // active at that time and unlocks its games on the engine. Cleared once
+    // the match is active.
+    activate_at_sec: {
+      type: DataTypes.BIGINT,
+      allowNull: true,
+      defaultValue: null,
+    },
     // Practice match: each team plays its own isolated, self-paced game
     // (the game service creates one solo game per team).
     is_practice: {
