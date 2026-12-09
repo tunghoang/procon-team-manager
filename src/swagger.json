@@ -1311,7 +1311,7 @@
     "/bank/import": {
       "post": {
         "summary": "Import boards from JSON (SUPERADMIN ONLY)",
-        "description": "Body: {boards: [...], difficulty?, note?} or a bare array. Each entry is a /game/init payload (e.g. from `python map_gen.py`) or {name?, difficulty?, seed?, note?, board}. All-or-nothing: one malformed entry stores nothing. Each board is a GameBoard: no team ids needed, `agents: [cell, ...]` is the start layout (a teams[] list is also accepted, its ids ignored). `allow_decorative_islands: true` (freestyle) is kept; anything else about it is dropped.",
+        "description": "Body: {boards: [...], difficulty?, note?} or a bare array. Each entry is a /game/init payload (e.g. from `python map_gen.py`) or {name?, difficulty?, seed?, note?, board}. All-or-nothing: one malformed entry stores nothing. Each board is a GameBoard: no team ids needed, `agents: [cell, ...]` is the start layout (a teams[] list is also accepted, its ids ignored). `allow_decorative_islands: true` (freestyle) is kept; anything else about it is dropped. Difficulty: each board is classified against the organiser's table (lib/difficultyProfiles.js) and tagged with the matching column, e.g. \"easy (V1 - V2)\", \"medium (V3)\" (width, height, day count and seconds per day must match; then most matching spots/brands/capacity/agents/selection). A board that fits no column keeps the given difficulty. `auto_difficulty: false` disables it. The answer adds `auto_tagged` and `unclassified`.",
         "tags": [
           "Question bank"
         ],
@@ -1354,6 +1354,20 @@
           },
           "500": {
             "description": "Server error"
+          }
+        }
+      }
+    },
+    "/bank/reclassify": {
+      "post": {
+        "summary": "Re-tag every bank board against the difficulty table (SUPERADMIN ONLY)",
+        "description": "Boards that fit a column of the organiser's table get that column's tag (e.g. \"hard (V3)\"); boards that fit none keep their label. Labels only.",
+        "tags": [
+          "Question bank"
+        ],
+        "responses": {
+          "200": {
+            "description": "{total, updated, unchanged, unclassified, tags}"
           }
         }
       }

@@ -3,6 +3,7 @@ const { QuestionBank } = require("../models");
 const { engineErrorMessage, getServiceApi } = require("../lib/common");
 const { engineAuthHeader } = require("../lib/engineGames");
 const { normalizeBankBoard, summarizeBoard } = require("../lib/bank");
+const { DIFFICULTY_TAGS, classifyBoard } = require("../lib/difficultyProfiles");
 
 /**
  * Question bank (superadmin only -- mounted behind requireAdmin).
@@ -133,7 +134,9 @@ const generateBank = async (req, res) => {
         if (!board) throw new Error(`generator returned an unusable board: ${problems.join("; ")}`);
         const row = await storeBoard(board, {
           name: prefix ? `${prefix}${i + 1}` : null,
-          difficulty,
+          // The organiser's table tag when the board fits a column, else the
+          // generator tier it was asked for (lib/difficultyProfiles.js).
+          difficulty: classifyBoard(board)?.tag ?? difficulty,
           seed: Number.isFinite(Number(payload.seed)) ? Number(payload.seed) : seed ?? null,
           source: "generate",
           note,
@@ -173,6 +176,12 @@ const generateBank = async (req, res) => {
  * `{name?, difficulty?, seed?, note?, board: {...}}`. All-or-nothing: the whole
  * batch is shape-checked first and nothing is stored if any entry is bad, so a
  * paste can be fixed and resent as a whole.
+ *
+ * Difficulty: each board is classified against the organiser's table
+ * (lib/difficultyProfiles.js) and tagged with the matching column, e.g.
+ * "medium (V3)"; a board that fits no column keeps the difficulty given in the
+ * JSON (entry, payload or batch default). `auto_difficulty: false` turns the
+ * classification off. The answer counts `auto_tagged` / `unclassified`.
  */
 const importBank = async (req, res) => {
   try {
@@ -187,6 +196,8 @@ const importBank = async (req, res) => {
         .json({ message: `too many boards: ${items.length}; at most ${MAX_IMPORT}` });
     }
     const defaults = Array.isArray(body) ? {} : body;
+    const auto = defaults.auto_difficulty !== false;
+    let autoTagged = 0;
     const prepared = [];
     for (const [i, item] of items.entries()) {
       const wrapped = item && typeof item === "object" && item.board && typeof item.board === "object";
@@ -196,7 +207,10 @@ const importBank = async (req, res) => {
         return res.status(400).json({ message: `boards[${i}]: ${problems.join("; ")}` });
       }
       const meta = wrapped ? item : {};
-      const difficulty = meta.difficulty ?? payload?.difficulty ?? defaults.difficulty ?? null;
+      const given = meta.difficulty ?? payload?.difficulty ?? defaults.difficulty ?? null;
+      const tag = auto ? classifyBoard(board)?.tag : null;
+      if (tag) autoTagged += 1;
+      const difficulty = tag ?? given;
       const seed = Number(meta.seed ?? payload?.seed);
       prepared.push({
         board,
@@ -218,6 +232,8 @@ const importBank = async (req, res) => {
     return res.status(201).json({
       message: `Imported ${created.length} board(s)`,
       created_count: created.length,
+      auto_tagged: autoTagged,
+      unclassified: auto ? created.length - autoTagged : null,
       created,
     });
   } catch (error) {
@@ -362,8 +378,46 @@ const bankStats = async (req, res) => {
   }
 };
 
+/**
+ * POST /bank/reclassify -- re-tag every stored board against the organiser's
+ * table (lib/difficultyProfiles.js). A board that fits a column gets that
+ * column's tag; one that fits none keeps its label. Labels only: boards and
+ * usage counts are untouched.
+ */
+const reclassifyBank = async (req, res) => {
+  try {
+    const rows = await QuestionBank.findAll();
+    let updated = 0;
+    let unchanged = 0;
+    let unclassified = 0;
+    for (const row of rows) {
+      let board = null;
+      try {
+        board = JSON.parse(row.board || "null");
+      } catch {
+        board = null;
+      }
+      const tag = board ? classifyBoard(board)?.tag : null;
+      if (!tag) {
+        unclassified += 1;
+        continue;
+      }
+      if (row.difficulty === tag) {
+        unchanged += 1;
+        continue;
+      }
+      await row.update({ difficulty: tag });
+      updated += 1;
+    }
+    return res.status(200).json({ total: rows.length, updated, unchanged, unclassified, tags: DIFFICULTY_TAGS });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
 module.exports = {
   DIFFICULTIES,
+  reclassifyBank,
   MAX_GENERATE,
   bankStats,
   bulkDeleteBank,

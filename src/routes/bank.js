@@ -5,6 +5,7 @@ const {
   generateBank,
   getBankItem,
   importBank,
+  reclassifyBank,
   listBank,
   removeBankItem,
   updateBankItem,
@@ -21,6 +22,7 @@ router.route("/").get(listBank);
 router.route("/stats").get(bankStats);
 router.route("/generate").post(generateBank);
 router.route("/import").post(importBank);
+router.route("/reclassify").post(reclassifyBank);
 router.route("/bulk-delete").post(bulkDeleteBank);
 router.route("/:id").get(getBankItem).put(updateBankItem).delete(removeBankItem);
 
