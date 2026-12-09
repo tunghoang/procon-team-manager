@@ -505,6 +505,27 @@ const drawPools = ({
             "try another seed or more pools.",
     );
   }
+  if (pairs.length) {
+    // The placement order put the paired blocks first, which a live reveal
+    // (and the pool lists) would give away. Present the result like a plain
+    // draw instead: each pool's teams in random order (seeded ones first),
+    // revealed round by round -- slot 1 of pools A, B, C..., then slot 2...
+    order.length = 0;
+    for (const p of pools) {
+      const seededInPool = new Set(p.seeded_ids);
+      p.team_ids = [
+        ...shuffle(p.team_ids.filter((id) => seededInPool.has(id)), rng),
+        ...shuffle(p.team_ids.filter((id) => !seededInPool.has(id)), rng),
+      ];
+    }
+    const longest = Math.max(...pools.map((p) => p.team_ids.length));
+    for (let slot = 0; slot < longest; slot++) {
+      for (const p of pools) {
+        const id = p.team_ids[slot];
+        if (id !== undefined) order.push({ team_id: id, pool: p.pool, seeded: p.seeded_ids.includes(id) });
+      }
+    }
+  }
 
   return {
     pools: pools.map(({ pool, team_ids, seeded_ids }) => ({

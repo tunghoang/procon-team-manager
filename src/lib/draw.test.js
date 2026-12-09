@@ -388,4 +388,30 @@ test("resolvePairs: the fixed pairs by school name, only schools present", () =>
   assert.deepStrictEqual(resolvePairs(FIXED_SCHOOL_PAIRS, NATIONAL), []);
 });
 
+test("school pairs: the reveal goes round by round, blocks not first", () => {
+  let pairFirst = 0;
+  const runs = 300;
+  for (let seed = 1; seed <= runs; seed++) {
+    const r = drawPools({
+      teams: NATIONAL, poolCount: 6, seed, seededIds: [21, 22], schoolRule: "separate",
+      schoolPairs: NATIONAL_PAIRS,
+    });
+    // Round by round: entry i is slot floor(i/6) of pool i%6.
+    r.order.forEach((o, i) => {
+      const p = r.pools[i % 6];
+      assert.strictEqual(o.pool, p.pool);
+      assert.strictEqual(o.team_id, p.team_ids[Math.floor(i / 6)]);
+      assert.strictEqual(o.seeded, p.seeded_ids.includes(o.team_id));
+    });
+    // Seeded teams lead their pool.
+    for (const p of r.pools) {
+      p.seeded_ids.forEach((id, i) => assert.strictEqual(p.team_ids[i], id));
+    }
+    const first = NATIONAL.find((t) => String(t.id) === String(r.order[0].team_id));
+    if (first.group_id === 10 || first.group_id === 13) pairFirst += 1;
+  }
+  // IUH/PTIT are 4 of 24 teams: revealed first in roughly 1 draw in 6, not always.
+  assert.ok(pairFirst < runs / 3, `IUH/PTIT revealed first in ${pairFirst}/${runs} draws`);
+});
+
 console.log(`draw.test.js: ${passed} passed`);
