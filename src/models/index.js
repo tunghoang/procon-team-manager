@@ -9,6 +9,7 @@ const OptimalAnswer = require("./optimal_answer");
 const Group = require("./group");
 const QuestionBank = require("./question_bank");
 const RoundPool = require("./round_pool");
+const RoundTeam = require("./round_team");
 const AppSetting = require("./app_setting");
 
 // Groups (schools). Deleting a group orphans its accounts and matches back to
@@ -88,6 +89,29 @@ Team.hasMany(RoundPool, {
   onDelete: "cascade",
 });
 RoundPool.belongsTo(Team, {
+  as: "team",
+  foreignKey: { name: "team_id", allowNull: false },
+  onDelete: "cascade",
+});
+
+// A round's roster (teams added to the round without a match). Deleting the
+// round or the team drops the row.
+Round.hasMany(RoundTeam, {
+  as: "rosterRows",
+  foreignKey: { name: "round_id", allowNull: false },
+  onDelete: "cascade",
+});
+RoundTeam.belongsTo(Round, {
+  as: "round",
+  foreignKey: { name: "round_id", allowNull: false },
+  onDelete: "cascade",
+});
+Team.hasMany(RoundTeam, {
+  as: "rosterRows",
+  foreignKey: { name: "team_id", allowNull: false },
+  onDelete: "cascade",
+});
+RoundTeam.belongsTo(Team, {
   as: "team",
   foreignKey: { name: "team_id", allowNull: false },
   onDelete: "cascade",
@@ -258,5 +282,6 @@ module.exports = {
   Group,
   QuestionBank,
   RoundPool,
+  RoundTeam,
   AppSetting,
 };

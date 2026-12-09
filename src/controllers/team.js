@@ -1,6 +1,6 @@
 const jwt = require("jsonwebtoken");
 const { Op } = require("sequelize");
-const { Team, Match, Group, sequelize } = require("../models");
+const { Team, Match, Group, RoundTeam, sequelize } = require("../models");
 const { comparePassword, encryptPassword } = require("../lib/encrypt");
 const useController = require("../lib/useController");
 const { getFilter } = require("../lib/common");
@@ -86,6 +86,22 @@ const getTeams = async (req, res) => {
       include: [matchInclude, GROUP_INCLUDE],
       distinct: true, // Fix count when using include with many-to-many
     });
+
+    // With a round: flag the teams in that round -- on its roster (added
+    // without a match, controllers/roundTeams.js) or in one of its matches.
+    if (round_id) {
+      const roster = new Set(
+        (await RoundTeam.findAll({ where: { round_id }, attributes: ["team_id"], raw: true }))
+          .map((r) => Number(r.team_id)),
+      );
+      const rows = data.rows.map((t) => {
+        const row = t.toJSON();
+        row.in_roster = roster.has(Number(row.id));
+        row.in_round = row.in_roster || (row.Matches || []).length > 0;
+        return row;
+      });
+      return res.status(200).json({ count: data.count, data: rows });
+    }
 
     return res.status(200).json({ count: data.count, data: data.rows });
   } catch (error) {

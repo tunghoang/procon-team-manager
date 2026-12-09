@@ -17,6 +17,11 @@ const {
   previewDraw,
   saveDraw,
 } = require("../controllers/draw");
+const {
+  getRoundTeams,
+  addRoundTeams,
+  removeRoundTeams,
+} = require("../controllers/roundTeams");
 const { requireAdmin, requireStaff } = require("../middleware/authenticate");
 
 const router = Router();
@@ -41,5 +46,7 @@ router.route("/:id").put(updateRound).delete(removeRound);
 router.route("/:id/draw").get(getDraw).put(saveDraw).delete(deleteDraw);
 router.route("/:id/draw/preview").post(previewDraw);
 router.route("/:id/draw/matches").post(createPoolMatches);
+// The round's roster: teams added without a match (controllers/roundTeams.js).
+router.route("/:id/teams").get(getRoundTeams).post(addRoundTeams).delete(removeRoundTeams);
 
 module.exports = router;
