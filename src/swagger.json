@@ -1655,7 +1655,7 @@
                 },
                 "meta": {
                   "type": "object",
-                  "description": "The preview's {seed, school_rule, spread_schools, seeded_team_ids}, plus edited: true after a hand edit. Under school_rule separate, a layout with two teams of one school in a pool is refused (400)"
+                  "description": "The preview's {seed, school_rule, spread_schools, seeded_team_ids}, plus edited: true after a hand edit. Under school_rule separate, a layout with two teams of one school in a pool is refused (400); so is a layout that breaks one of the fixed school pairs, re-resolved from the layout's teams (400 with `violations`)"
                 }
               }
             }
@@ -1715,7 +1715,7 @@
     "/round/{id}/draw/preview": {
       "post": {
         "summary": "Draw the teams into pools without storing anything (SUPERADMIN ONLY)",
-        "description": "Seeded and deterministic (lib/draw.js): pool sizes differ by at most one, seeded teams are spread one per pool first, and with spread_schools teams of the same school (group) are kept apart where possible. Without `seed` the server picks one and returns it.",
+        "description": "Seeded and deterministic (lib/draw.js): pool sizes differ by at most one, seeded teams are spread one per pool first, and with spread_schools teams of the same school (group) are kept apart where possible. The organiser's fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS, by school name: IUH always meets PTIT; UET never meets IUH or PTIT; not settable by the client; a pair applies only when both schools are in the draw) are hard: \"together\" schools always share their pools (their teams are paired at random into blocks, so both must draw the same number of teams), \"apart\" schools never meet. The pairs applied are echoed as `school_pairs`. Without applicable pairs the same seed gives the same pools as before they existed. Without `seed` the server picks one and returns it.",
         "tags": [
           "Draw"
         ],
@@ -1777,10 +1777,10 @@
         ],
         "responses": {
           "200": {
-            "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, pools: [{pool, team_ids, seeded_ids}], order: [{team_id, pool, seeded}]}"
+            "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, school_pairs, pools: [{pool, team_ids, seeded_ids}], order: [{team_id, pool, seeded}]}"
           },
           "400": {
-            "description": "Impossible input"
+            "description": "Impossible input (bad pool count, a school too big for separate, fixed school pairs that cannot hold, e.g. IUH and PTIT drawing different numbers of teams)"
           },
           "403": {
             "description": "Not the superadmin"
@@ -2191,7 +2191,7 @@
         },
         "meta": {
           "type": "object",
-          "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, edited, drawn_at_sec, drawn_by}; null when never drawn"
+          "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, school_pairs, edited, drawn_at_sec, drawn_by}; null when never drawn"
         },
         "pools": {
           "type": "array",

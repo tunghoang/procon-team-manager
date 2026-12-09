@@ -23,7 +23,18 @@
  *                      the pools), so anything else is refused up front. The
  *                      placement backtracks if a greedy pick paints itself
  *                      into a corner, so a feasible draw is always found.
- *   4. Everything else is random (the seed).
+ *   4. School pairs (`schoolPairs`, optional, HARD). The organiser's pairs are
+ *      fixed here in FIXED_SCHOOL_PAIRS (by school name) and resolved against
+ *      the teams of each draw by `resolvePairs`:
+ *        "together" A~B -- every pool holding a team of A also holds a team of
+ *                      B and vice versa. The two schools' teams are paired up
+ *                      at random into blocks that always share a pool (so
+ *                      both must draw the same number of teams). Pairs chain:
+ *                      A~B and B~C make blocks of three.
+ *        "apart"    A|B -- no pool holds a team of A and a team of B.
+ *      Contradictions (A~B and A|B, directly or through a chain) are refused.
+ *   5. Everything else is random (the seed). Without school pairs the draw is
+ *      exactly the one before pairs existed (same seed -> same pools).
  *
  * "Pool" in code because "group" already means a school here (models/group.js).
  */
@@ -64,6 +75,122 @@ const shuffle = (items, rng) => {
 };
 
 const SCHOOL_RULES = ["ignore", "spread", "separate"];
+const PAIR_RULES = ["together", "apart"];
+
+/**
+ * The organiser's school pairs, applied to EVERY draw (national round 2026):
+ * IUH always meets PTIT; UET (the host) never meets IUH or PTIT. By school
+ * (group) name, case-insensitive; a pair whose two schools are not both in a
+ * draw is skipped. Change it here -- there is no UI for it on purpose.
+ */
+const FIXED_SCHOOL_PAIRS = [
+  { a: "IUH", b: "PTIT", rule: "together" },
+  { a: "UET", b: "IUH", rule: "apart" },
+  { a: "UET", b: "PTIT", rule: "apart" },
+];
+
+const nameKey = (name) => String(name ?? "").trim().toUpperCase();
+
+/**
+ * Named pairs -> pairs of school ids, for the schools present in `teams`.
+ *
+ * @param {Array<{a, b, rule}>} namedPairs  a, b = school names
+ * @param {Array<{group_id, school_name}>} teams  the teams of a draw / layout
+ * @returns {Array<{a: string, b: string, rule}>}  only pairs with both schools present
+ */
+const resolvePairs = (namedPairs, teams) => {
+  const idByName = new Map();
+  for (const t of teams || []) {
+    const school = schoolOf(t);
+    if (school !== null && t.school_name) idByName.set(nameKey(t.school_name), school);
+  }
+  const out = [];
+  for (const { a, b, rule } of namedPairs || []) {
+    const ia = idByName.get(nameKey(a));
+    const ib = idByName.get(nameKey(b));
+    if (ia !== undefined && ib !== undefined && ia !== ib) out.push({ a: ia, b: ib, rule });
+  }
+  return out;
+};
+
+/** A school key as stored in a pair: a trimmed string, or null when empty. */
+const pairKey = (value) => {
+  if (value === null || value === undefined) return null;
+  const key = String(value).trim();
+  return key === "" ? null : key;
+};
+
+/**
+ * Check and tidy the organiser's school pairs.
+ *
+ * @param {Array<{a, b, rule}>} [pairs]  a, b = school (group) ids;
+ *                                       rule = "together" | "apart"
+ * @returns {{pairs?: Array<{a: string, b: string, rule: string}>, error?: string}}
+ *   duplicates (either order) are dropped
+ */
+const normalizePairs = (pairs) => {
+  if (pairs === undefined || pairs === null) return { pairs: [] };
+  if (!Array.isArray(pairs)) return { error: "school_pairs must be an array" };
+  const out = [];
+  const seen = new Set();
+  for (const [i, pair] of pairs.entries()) {
+    const a = pairKey(pair?.a);
+    const b = pairKey(pair?.b);
+    const rule = pair?.rule;
+    if (a === null || b === null) return { error: `school_pairs[${i}]: a and b are required` };
+    if (a === b) return { error: `school_pairs[${i}]: a school cannot be paired with itself` };
+    if (!PAIR_RULES.includes(rule)) {
+      return { error: `school_pairs[${i}]: rule must be one of ${PAIR_RULES.join(", ")}` };
+    }
+    const key = `${rule}:${[a, b].sort().join("|")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ a, b, rule });
+  }
+  return { pairs: out };
+};
+
+/** Pairs as the API returns them: numeric school ids as numbers. */
+const pairsForJson = (pairs) =>
+  (pairs || []).map(({ a, b, rule }) => ({
+    a: /^\d+$/.test(a) ? Number(a) : a,
+    b: /^\d+$/.test(b) ? Number(b) : b,
+    rule,
+  }));
+
+/**
+ * The "together" pairs merged into groups of schools (A~B, B~C -> {A, B, C}),
+ * in the order their first school appears in `pairs`.
+ */
+const togetherGroups = (pairs) => {
+  const parent = new Map();
+  const find = (x) => {
+    while (parent.get(x) !== x) x = parent.get(x);
+    return x;
+  };
+  const order = [];
+  const add = (x) => {
+    if (!parent.has(x)) {
+      parent.set(x, x);
+      order.push(x);
+    }
+  };
+  for (const { a, b, rule } of pairs) {
+    if (rule !== "together") continue;
+    add(a);
+    add(b);
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(rb, ra);
+  }
+  const groups = new Map();
+  for (const x of order) {
+    const root = find(x);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(x);
+  }
+  return { groups: [...groups.values()], groupOf: (x) => (parent.has(x) ? find(x) : null) };
+};
 
 /**
  * The school rule a request asks for. `school_rule` wins; without it the older
@@ -92,6 +219,7 @@ const schoolOf = (team) =>
  * @param {number} input.seed                    any integer
  * @param {Array}  [input.seededIds]             teams spread first, one per pool
  * @param {string} [input.schoolRule]            "ignore" | "spread" | "separate"
+ * @param {Array}  [input.schoolPairs]           [{a, b, rule: "together" | "apart"}]
  * @param {boolean}[input.spreadSchools=true]    legacy: used when schoolRule is
  *                                               absent (false = "ignore")
  * @returns {{pools: Array<{pool, team_ids, seeded_ids}>, order: Array<{team_id, pool, seeded}>}}
@@ -99,6 +227,7 @@ const schoolOf = (team) =>
  * @throws {Error} on an impossible input (the controller turns it into a 400).
  *   A school too big for "separate" throws with `code: "SCHOOL_TOO_BIG"` and
  *   `schools: [{school, name, count}]` (name = the teams' `school_name`).
+ *   Bad school pairs throw with `code: "SCHOOL_PAIRS"`.
  */
 const drawPools = ({
   teams,
@@ -107,6 +236,7 @@ const drawPools = ({
   seededIds = [],
   schoolRule,
   spreadSchools = true,
+  schoolPairs = [],
 }) => {
   const rule = schoolRule ?? (spreadSchools === false ? "ignore" : "spread");
   if (!SCHOOL_RULES.includes(rule)) {
@@ -162,9 +292,54 @@ const drawPools = ({
     }
   }
 
+  const pairError = (message) => {
+    const error = new Error(message);
+    error.code = "SCHOOL_PAIRS";
+    return error;
+  };
+  const normalized = normalizePairs(schoolPairs);
+  if (normalized.error) throw pairError(normalized.error);
+  const pairs = normalized.pairs;
+  const label = (school) => nameOf.get(school) || `school #${school}`;
+  const { groups: together, groupOf } = togetherGroups(pairs);
+  const apartOf = new Map();
+  for (const { a, b, rule } of pairs) {
+    if (rule !== "apart") continue;
+    const ga = groupOf(a);
+    if (ga !== null && ga === groupOf(b)) {
+      throw pairError(
+        `${label(a)} and ${label(b)} are asked to be both together and apart in the pools.`,
+      );
+    }
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (!apartOf.has(x)) apartOf.set(x, new Set());
+      apartOf.get(x).add(y);
+    }
+  }
+
   const rng = mulberry32(Number(seed));
   const small = Math.floor(n / k);
   const bigCount = n % k; // how many pools end with small + 1
+  const maxSize = bigCount ? small + 1 : small;
+
+  // "together" groups must draw the same number of teams per school (each
+  // block takes one of each), and a block must fit in a pool.
+  for (const group of together) {
+    const counts = group.map((school) => sizeOf.get(school) || 0);
+    if (counts.every((c) => c === 0)) continue;
+    if (counts.some((c) => c !== counts[0])) {
+      const list = group.map((school, i) => `${label(school)} (${counts[i]})`).join(", ");
+      throw pairError(
+        `Schools drawn together need the same number of teams in the draw: ${list}.`,
+      );
+    }
+    if (group.length > maxSize) {
+      throw pairError(
+        `${group.map(label).join(", ")} must share pools, but a pool holds at most ` +
+          `${maxSize} team(s) here. Use fewer pools or fewer linked schools.`,
+      );
+    }
+  }
 
   const pools = Array.from({ length: k }, (_, i) => ({
     pool: poolLabel(i),
@@ -174,51 +349,71 @@ const drawPools = ({
   }));
 
   const bigTaken = () => pools.filter((p) => p.team_ids.length > small).length;
-  /** May this pool take one more team without breaking rule 1? */
-  const canTake = (p) =>
-    p.team_ids.length < small ||
-    (p.team_ids.length === small && bigTaken() < bigCount);
+  /** May this pool take `size` more teams (one item) without breaking rule 1? */
+  const canTake = (p, size = 1) => {
+    const after = p.team_ids.length + size;
+    if (after <= small) return true;
+    return after === small + 1 && bigTaken() < bigCount;
+  };
 
   /**
-   * The pools `team` may go to, best first: fewest seeds (for a seeded team),
-   * fewest of its school (unless schools are ignored), fewest teams. Ties keep
-   * a fresh random pool order drawn on every pick. Under "separate", a pool
-   * that already holds its school is not a candidate at all.
+   * The pools an item (one team, or a "together" block of teams that must
+   * share a pool) may go to, best first: fewest seeds (for an item holding a
+   * seeded team), fewest of its schools (unless schools are ignored), fewest
+   * teams. Ties keep a fresh random pool order drawn on every pick. Not a
+   * candidate at all: a pool without room for the whole item, a pool that
+   * already holds one of its schools under "separate", and a pool holding a
+   * school that one of its schools must stay apart from.
    */
-  const ranked = (team, seeded) => {
-    const school = schoolOf(team);
+  const ranked = (item) => {
+    const schools = item.teams.map(schoolOf).filter((s) => s !== null);
+    const seeded = item.teams.some((t) => item.seeded.has(t.id));
     const key = (p) => [
       seeded ? p.seeded_ids.length : 0,
-      spread && school !== null ? p.schools.get(school) || 0 : 0,
+      spread ? schools.reduce((sum, s) => sum + (p.schools.get(s) || 0), 0) : 0,
       p.team_ids.length,
     ];
+    const clear = (p) =>
+      schools.every((s) => {
+        const others = apartOf.get(s);
+        return !others || [...others].every((o) => !p.schools.get(o));
+      });
     return shuffle(pools, rng)
-      .filter(canTake)
-      .filter((p) => !separate || school === null || !p.schools.get(school))
+      .filter((p) => canTake(p, item.teams.length))
+      .filter((p) => !separate || schools.every((s) => !p.schools.get(s)))
+      .filter(clear)
       .map((p) => ({ p, k: key(p) }))
       .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2])
       .map((x) => x.p);
   };
 
-  const put = (p, team, seeded) => {
-    const school = schoolOf(team);
-    p.team_ids.push(team.id);
-    if (seeded) p.seeded_ids.push(team.id);
-    if (school !== null) p.schools.set(school, (p.schools.get(school) || 0) + 1);
+  const put = (p, item) => {
+    for (const team of item.teams) {
+      const school = schoolOf(team);
+      const seeded = item.seeded.has(team.id);
+      p.team_ids.push(team.id);
+      if (seeded) p.seeded_ids.push(team.id);
+      if (school !== null) p.schools.set(school, (p.schools.get(school) || 0) + 1);
+      order.push({ team_id: team.id, pool: p.pool, seeded });
+    }
   };
-  const unput = (p, team, seeded) => {
-    const school = schoolOf(team);
-    p.team_ids.pop();
-    if (seeded) p.seeded_ids.pop();
-    if (school !== null) p.schools.set(school, p.schools.get(school) - 1);
+  const unput = (p, item) => {
+    for (const team of [...item.teams].reverse()) {
+      const school = schoolOf(team);
+      p.team_ids.pop();
+      if (item.seeded.has(team.id)) p.seeded_ids.pop();
+      if (school !== null) p.schools.set(school, p.schools.get(school) - 1);
+      order.pop();
+    }
   };
 
   /**
-   * Place `queue` in order, each on its best pool. Without "separate" there is
-   * always a candidate, so this never backtracks and is exactly the greedy
-   * draw (same seed -> same pools as before the hard rule existed). Under
-   * "separate" a dead end undoes the latest picks and tries the next pool;
-   * the budget only guards against a pathological search.
+   * Place `queue` in order, each item on its best pool. Without "separate"
+   * and without school pairs there is always a candidate, so this never
+   * backtracks and is exactly the greedy draw (same seed -> same pools as
+   * before the hard rules existed). Otherwise a dead end undoes the latest
+   * picks and tries the next pool; the budget only guards against a
+   * pathological search.
    */
   const order = [];
   const placeAll = (queue) => {
@@ -226,13 +421,11 @@ const drawPools = ({
     const go = (i) => {
       if (i === queue.length) return true;
       if (budget-- <= 0) return false;
-      const { team, seeded } = queue[i];
-      for (const p of ranked(team, seeded)) {
-        put(p, team, seeded);
-        order.push({ team_id: team.id, pool: p.pool, seeded });
+      const item = queue[i];
+      for (const p of ranked(item)) {
+        put(p, item);
         if (go(i + 1)) return true;
-        order.pop();
-        unput(p, team, seeded);
+        unput(p, item);
       }
       return false;
     };
@@ -259,14 +452,57 @@ const drawPools = ({
       .map((x) => x.t);
   }
 
-  const queue = [
-    ...seededTeams.map((team) => ({ team, seeded: true })),
-    ...others.map((team) => ({ team, seeded: false })),
+  const single = (team, seeded) => ({
+    teams: [team],
+    seeded: new Set(seeded ? [team.id] : []),
+  });
+  let queue = [
+    ...seededTeams.map((team) => single(team, true)),
+    ...others.map((team) => single(team, false)),
   ];
+  if (pairs.length) {
+    // Blocks: each "together" group's teams, one of each school per block,
+    // paired at random. Blocks go first (they need the most room), then the
+    // teams of "apart" schools, then the rest -- seeded before unseeded
+    // within each, otherwise the order above is kept.
+    const blocks = [];
+    const inBlock = new Set();
+    for (const group of together) {
+      const bySchool = group.map((school) =>
+        shuffle(
+          unique.filter((t) => schoolOf(t) === school),
+          rng,
+        ),
+      );
+      const count = bySchool[0].length;
+      for (let j = 0; j < count; j++) {
+        const teamsOfBlock = bySchool.map((list) => list[j]);
+        teamsOfBlock.forEach((t) => inBlock.add(t.id));
+        blocks.push({
+          teams: teamsOfBlock,
+          seeded: new Set(teamsOfBlock.filter((t) => seededSet.has(t.id)).map((t) => t.id)),
+        });
+      }
+    }
+    const rest = queue.filter((item) => !inBlock.has(item.teams[0].id));
+    const rank = (item) => {
+      const isBlock = item.teams.length > 1 || inBlock.has(item.teams[0].id);
+      const isApart = item.teams.some((t) => apartOf.has(schoolOf(t)));
+      const isSeeded = item.seeded.size > 0;
+      return (isBlock ? 0 : isApart ? 2 : 4) + (isSeeded ? 0 : 1);
+    };
+    queue = [...shuffle(blocks, rng), ...rest]
+      .map((item, i) => ({ item, i, r: rank(item) }))
+      .sort((a, b) => a.r - b.r || a.i - b.i)
+      .map((x) => x.item);
+  }
   if (!placeAll(queue)) {
     throw new Error(
-      "Could not find a draw that keeps every school in separate pools; " +
-        "try another seed or more pools.",
+      pairs.length
+        ? "Could not find a draw that keeps the school rule and the school pairs; " +
+            "try another seed, more pools, or fewer pairs."
+        : "Could not find a draw that keeps every school in separate pools; " +
+            "try another seed or more pools.",
     );
   }
 
@@ -300,6 +536,35 @@ const schoolClashes = (pools, schoolByTeam) => {
     }
     for (const [school, ids] of bySchool) {
       if (ids.length > 1) out.push({ pool: p.pool, school, team_ids: ids });
+    }
+  }
+  return out;
+};
+
+/**
+ * Broken school pairs in a layout -- what a draw with pairs forbids. Used to
+ * refuse saving a hand-edited layout that breaks them.
+ *
+ * @param {Array<{pool, team_ids}>} pools
+ * @param {Map<string, string|number|null>} schoolByTeam  team id -> group_id
+ * @param {Array<{a, b, rule}>} pairs  normalized (normalizePairs)
+ * @returns {Array<{pool, rule, a, b, missing?}>}
+ *   "apart": the pool holds both; "together": the pool holds one, not `missing`
+ */
+const pairViolations = (pools, schoolByTeam, pairs) => {
+  const out = [];
+  for (const p of pools || []) {
+    const has = new Set();
+    for (const id of p.team_ids || []) {
+      const school = schoolOf({ group_id: schoolByTeam.get(String(id)) });
+      if (school !== null) has.add(school);
+    }
+    for (const { a, b, rule } of pairs || []) {
+      if (rule === "apart" && has.has(a) && has.has(b)) {
+        out.push({ pool: p.pool, rule, a, b });
+      } else if (rule === "together" && has.has(a) !== has.has(b)) {
+        out.push({ pool: p.pool, rule, a, b, missing: has.has(a) ? b : a });
+      }
     }
   }
   return out;
@@ -343,11 +608,17 @@ const validatePools = (pools) => {
 };
 
 module.exports = {
+  FIXED_SCHOOL_PAIRS,
+  PAIR_RULES,
   SCHOOL_RULES,
   drawPools,
   mulberry32,
+  normalizePairs,
+  pairViolations,
+  pairsForJson,
   poolLabel,
   randomSeed,
+  resolvePairs,
   schoolClashes,
   schoolRuleOf,
   validatePools,

@@ -8,6 +8,11 @@ const assert = require("assert");
 const {
   drawPools,
   mulberry32,
+  FIXED_SCHOOL_PAIRS,
+  normalizePairs,
+  pairViolations,
+  resolvePairs,
+  pairsForJson,
   poolLabel,
   schoolClashes,
   schoolRuleOf,
@@ -248,6 +253,139 @@ test("validatePools", () => {
   assert.match(validatePools([{ pool: "A B", team_ids: [1] }]), /letters/);
   assert.match(validatePools([{ pool: "A", team_ids: ["x"] }]), /bad team id/);
   assert.match(validatePools([{ pool: "A", team_ids: [] }]), /no team/);
+});
+
+// The national round on vku: 24 teams, 16 schools (group ids), 6 pools of 4.
+// IUH = 10, PTIT = 13, UET = 14 (two teams each).
+const NATIONAL = [1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 10, 11, 12, 12, 13, 13, 14, 14, 15, 16]
+  .map((g, i) => ({ id: i + 1, group_id: g, school_name: `S${g}` }));
+const NATIONAL_PAIRS = [
+  { a: 10, b: 13, rule: "together" },
+  { a: 14, b: 10, rule: "apart" },
+  { a: 14, b: 13, rule: "apart" },
+];
+const schoolsIn = (pool, teams) =>
+  new Set(pool.team_ids.map((id) => String(teams.find((t) => String(t.id) === String(id)).group_id)));
+
+test("school pairs: together and apart always hold (national layout, many seeds)", () => {
+  for (const schoolRule of ["separate", "spread", "ignore"]) {
+    for (const seededIds of [[], [21, 22], [14, 19]]) {
+      for (let seed = 1; seed <= 300; seed++) {
+        const r = drawPools({
+          teams: NATIONAL, poolCount: 6, seed, seededIds, schoolRule, schoolPairs: NATIONAL_PAIRS,
+        });
+        assert.deepStrictEqual(sizes(r), [4, 4, 4, 4, 4, 4]);
+        assert.deepStrictEqual(allIds(r), NATIONAL.map((t) => String(t.id)).sort((a, b) => a - b));
+        assert.strictEqual(r.order.length, 24);
+        let paired = 0;
+        for (const p of r.pools) {
+          const has = schoolsIn(p, NATIONAL);
+          assert.strictEqual(has.has("10"), has.has("13"), `seed ${seed}: IUH without PTIT`);
+          assert.ok(!(has.has("14") && (has.has("10") || has.has("13"))), `seed ${seed}: UET meets`);
+          if (has.has("10")) paired += 1;
+          if (schoolRule === "separate") assert.strictEqual(has.size, p.team_ids.length);
+        }
+        if (schoolRule === "separate") assert.strictEqual(paired, 2);
+        // Seeds outside blocks are spread one per pool. (Seeds 14 and 19 may be
+        // paired into one IUH+PTIT block, so they can share a pool.)
+        if (seededIds[0] === 21) {
+          assert.ok(r.pools.every((p) => p.seeded_ids.length <= 1));
+        }
+        assert.deepStrictEqual(
+          pairViolations(r.pools, new Map(NATIONAL.map((t) => [String(t.id), t.group_id])),
+            normalizePairs(NATIONAL_PAIRS).pairs),
+          [],
+        );
+      }
+    }
+  }
+});
+
+test("school pairs: same seed, same draw; the reveal order matches the pools", () => {
+  const input = { teams: NATIONAL, poolCount: 6, seed: 77, schoolRule: "separate", schoolPairs: NATIONAL_PAIRS };
+  const a = drawPools(input);
+  assert.deepStrictEqual(drawPools(input), a);
+  for (const o of a.order) {
+    assert.ok(a.pools.find((p) => p.pool === o.pool).team_ids.includes(o.team_id));
+  }
+});
+
+test("school pairs: chains make blocks of three", () => {
+  const teams = teamsOf(12, (id) => (id <= 9 ? 1 + ((id - 1) % 3) : 10 + id));
+  const pairs = [{ a: 1, b: 2, rule: "together" }, { a: 2, b: 3, rule: "together" }];
+  for (let seed = 1; seed <= 100; seed++) {
+    const r = drawPools({ teams, poolCount: 3, seed, schoolRule: "separate", schoolPairs: pairs });
+    for (const p of r.pools) {
+      const has = schoolsIn(p, teams);
+      assert.ok(has.has("1") && has.has("2") && has.has("3"));
+    }
+  }
+});
+
+test("school pairs: impossible or bad pairs are refused", () => {
+  const refused = (pairs, re, poolCount = 6) =>
+    assert.throws(
+      () => drawPools({ teams: NATIONAL, poolCount, seed: 1, schoolRule: "separate", schoolPairs: pairs }),
+      (e) => e.code === "SCHOOL_PAIRS" && re.test(e.message),
+    );
+  refused([{ a: 1, b: 10, rule: "together" }], /same number of teams.*S1 \(1\), S10 \(2\)/);
+  refused([{ a: 10, b: 13, rule: "together" }, { a: 13, b: 14, rule: "together" },
+    { a: 10, b: 14, rule: "apart" }], /both together and apart/);
+  refused([{ a: 10, b: 10, rule: "together" }], /itself/);
+  refused([{ a: 10, b: 13, rule: "near" }], /rule must be/);
+  refused([{ a: 10, rule: "apart" }], /required/);
+  // 24 teams in 12 pools of 2: a block of three linked schools cannot fit.
+  refused([{ a: 10, b: 13, rule: "together" }, { a: 13, b: 14, rule: "together" }], /at most 2/, 12);
+});
+
+test("school pairs: no schedule satisfies -> a clear error, not a hang", () => {
+  // 2 pools; UET apart from both IUH and PTIT, which must share pools, leaves
+  // UET one pool -- impossible under "separate" (UET has 2 teams).
+  assert.throws(
+    () => drawPools({ teams: NATIONAL, poolCount: 2, seed: 3, schoolRule: "ignore",
+      schoolPairs: [...NATIONAL_PAIRS, { a: 14, b: 1, rule: "apart" }, { a: 14, b: 2, rule: "apart" },
+        { a: 14, b: 3, rule: "apart" }, { a: 14, b: 4, rule: "apart" }, { a: 14, b: 5, rule: "apart" },
+        { a: 14, b: 6, rule: "apart" }, { a: 14, b: 7, rule: "apart" }, { a: 14, b: 8, rule: "apart" },
+        { a: 14, b: 9, rule: "apart" }, { a: 14, b: 11, rule: "apart" }, { a: 14, b: 12, rule: "apart" },
+        { a: 14, b: 15, rule: "apart" }, { a: 14, b: 16, rule: "apart" }] }),
+    /school pairs/,
+  );
+});
+
+test("normalizePairs / pairsForJson / pairViolations", () => {
+  assert.deepStrictEqual(normalizePairs(undefined), { pairs: [] });
+  assert.match(normalizePairs("x").error, /array/);
+  assert.deepStrictEqual(
+    normalizePairs([{ a: 1, b: 2, rule: "apart" }, { a: "2", b: 1, rule: "apart" }, { a: 1, b: 2, rule: "together" }]).pairs,
+    [{ a: "1", b: "2", rule: "apart" }, { a: "1", b: "2", rule: "together" }],
+  );
+  assert.deepStrictEqual(pairsForJson([{ a: "1", b: "x", rule: "apart" }]), [{ a: 1, b: "x", rule: "apart" }]);
+  const school = new Map([["1", 10], ["2", 13], ["3", 14], ["4", 1]]);
+  const pairs = normalizePairs(NATIONAL_PAIRS).pairs;
+  assert.deepStrictEqual(pairViolations([{ pool: "A", team_ids: [1, 2] }, { pool: "B", team_ids: [3, 4] }], school, pairs), []);
+  assert.deepStrictEqual(
+    pairViolations([{ pool: "A", team_ids: [1, 3] }, { pool: "B", team_ids: [2, 4] }], school, pairs),
+    [
+      { pool: "A", rule: "together", a: "10", b: "13", missing: "13" },
+      { pool: "A", rule: "apart", a: "14", b: "10" },
+      { pool: "B", rule: "together", a: "10", b: "13", missing: "10" },
+    ],
+  );
+});
+
+test("resolvePairs: the fixed pairs by school name, only schools present", () => {
+  const named = NATIONAL.map((t) => ({ ...t, school_name: { 10: "IUH", 13: "ptit ", 14: "UET" }[t.group_id] || t.school_name }));
+  assert.deepStrictEqual(resolvePairs(FIXED_SCHOOL_PAIRS, named), [
+    { a: "10", b: "13", rule: "together" },
+    { a: "14", b: "10", rule: "apart" },
+    { a: "14", b: "13", rule: "apart" },
+  ]);
+  // No PTIT in this draw: only UET|IUH is left.
+  assert.deepStrictEqual(
+    resolvePairs(FIXED_SCHOOL_PAIRS, named.filter((t) => t.group_id !== 13)),
+    [{ a: "14", b: "10", rule: "apart" }],
+  );
+  assert.deepStrictEqual(resolvePairs(FIXED_SCHOOL_PAIRS, NATIONAL), []);
 });
 
 console.log(`draw.test.js: ${passed} passed`);

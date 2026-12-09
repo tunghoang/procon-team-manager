@@ -1,12 +1,23 @@
 const { Match, Question, Round, RoundPool, Team, Group, sequelize } = require("../models");
 const { isPlayerAccount } = require("../lib/scope");
 const {
+  FIXED_SCHOOL_PAIRS,
   drawPools,
+  pairViolations,
+  pairsForJson,
   randomSeed,
+  resolvePairs,
   schoolClashes,
   schoolRuleOf,
   validatePools,
 } = require("../lib/draw");
+
+/** The fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS) for these teams. */
+const pairsFor = (teams) =>
+  resolvePairs(
+    FIXED_SCHOOL_PAIRS,
+    teams.map((t) => ({ group_id: t.group_id, school_name: t.group?.name ?? null })),
+  );
 
 /**
  * The draw of a round ("bốc thăm chia bảng"), superadmin only (mounted behind
@@ -131,12 +142,16 @@ const getDraw = async (req, res) => {
  * POST /round/:id/draw/preview
  *   {team_ids, pool_count, seed?, seeded_team_ids?,
  *    school_rule? = "spread" ("ignore" | "spread" | "separate")}
- * -> {seed, pool_count, school_rule, spread_schools, seeded_team_ids, pools, order}
+ * -> {seed, pool_count, school_rule, spread_schools, seeded_team_ids,
+ *     school_pairs, pools, order}
  *
  * `spread_schools` (boolean) is the older form of the school rule and is still
  * accepted when `school_rule` is absent. "separate" is the hard rule (no two
  * teams of one school in a pool); it answers 400 naming the schools that have
- * more teams than there are pools.
+ * more teams than there are pools. The fixed school pairs (FIXED_SCHOOL_PAIRS,
+ * not settable by the client) are hard too: "together" schools always share
+ * their pools, "apart" schools never meet; impossible pairs answer 400. The
+ * pairs applied are echoed as `school_pairs` (school = group id).
  *
  * Stores nothing: the admin looks, re-draws if needed, then PUTs the result.
  */
@@ -169,6 +184,7 @@ const previewDraw = async (req, res) => {
         .status(400)
         .json({ message: "school_rule must be one of ignore, spread, separate" });
     }
+    const pairs = pairsFor(loaded.teams);
     let result;
     try {
       result = drawPools({
@@ -181,6 +197,7 @@ const previewDraw = async (req, res) => {
         seed,
         seededIds,
         schoolRule,
+        schoolPairs: pairs,
       });
     } catch (error) {
       return res.status(400).json({
@@ -194,6 +211,7 @@ const previewDraw = async (req, res) => {
       school_rule: schoolRule,
       spread_schools: schoolRule !== "ignore",
       seeded_team_ids: seededIds.map(Number),
+      school_pairs: pairsForJson(pairs),
       pools: result.pools.map((p) => ({
         pool: p.pool,
         team_ids: p.team_ids.map(Number),
@@ -214,7 +232,9 @@ const previewDraw = async (req, res) => {
  * the draw was made; a hand edit after the draw is flagged `edited: true` by
  * the UI. A layout drawn under `school_rule: "separate"` is refused (400) if a
  * hand edit put two teams of one school in a pool -- the rule is a guarantee,
- * so it is checked on what is stored, not only on what was drawn.
+ * so it is checked on what is stored, not only on what was drawn. The same goes
+ * for the fixed school pairs (resolved again from the layout's teams; the
+ * client's meta.school_pairs is ignored): a layout breaking one is refused (400).
  */
 const saveDraw = async (req, res) => {
   try {
@@ -234,6 +254,35 @@ const saveDraw = async (req, res) => {
       return res
         .status(400)
         .json({ message: "meta.school_rule must be one of ignore, spread, separate" });
+    }
+    const pairs = pairsFor(loaded.teams);
+    if (pairs.length) {
+      const schoolName = new Map(
+        loaded.teams.filter((t) => t.group).map((t) => [String(t.group_id), t.group.name]),
+      );
+      const name = (school) => schoolName.get(school) || `school #${school}`;
+      const violations = pairViolations(
+        pools,
+        new Map(loaded.teams.map((t) => [String(t.id), t.group_id])),
+        pairs,
+      );
+      if (violations.length) {
+        const list = violations
+          .map((v) =>
+            v.rule === "apart"
+              ? `pool ${v.pool}: ${name(v.a)} and ${name(v.b)} must not meet`
+              : `pool ${v.pool}: ${name(v.a === v.missing ? v.b : v.a)} without ${name(v.missing)}`,
+          )
+          .join("; ");
+        return res.status(400).json({
+          message: `The layout breaks the draw's school pairs -- ${list}. Move teams first.`,
+          violations: violations.map((v) => ({
+            pool: v.pool,
+            ...pairsForJson([v])[0],
+            ...(v.missing ? { missing: pairsForJson([{ a: v.missing, b: "" }])[0].a } : {}),
+          })),
+        });
+      }
     }
     if (schoolRule === "separate") {
       const byId = new Map(loaded.teams.map((t) => [String(t.id), t]));
@@ -265,6 +314,7 @@ const saveDraw = async (req, res) => {
       seeded_team_ids: Array.isArray(meta.seeded_team_ids)
         ? meta.seeded_team_ids.map(Number)
         : [],
+      school_pairs: pairsForJson(pairs),
       edited: !!meta.edited,
       drawn_at_sec: Math.floor(Date.now() / 1000),
       drawn_by: req.auth?.id ?? null,
