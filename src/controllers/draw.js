@@ -12,12 +12,56 @@ const {
   validatePools,
 } = require("../lib/draw");
 
-/** The fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS) for these teams. */
-const pairsFor = (teams) =>
-  resolvePairs(
-    FIXED_SCHOOL_PAIRS,
-    teams.map((t) => ({ group_id: t.group_id, school_name: t.group?.name ?? null })),
-  );
+/**
+ * Is `round` the first round of its tournament (the lowest id)? The fixed
+ * school pairs only govern that round's draw -- the group stage; later rounds
+ * are filled from the standings ("Xếp theo kết quả" in the UI). A round with no
+ * tournament counts as a first round.
+ */
+const isFirstRound = async (round) => {
+  if (round.tournament_id === null || round.tournament_id === undefined) return true;
+  const first = await Round.findOne({
+    where: { tournament_id: round.tournament_id },
+    order: [["id", "ASC"]],
+    attributes: ["id"],
+  });
+  return !first || Number(first.id) === Number(round.id);
+};
+
+/**
+ * The fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS) for these teams, in
+ * the first round of a tournament only; [] anywhere else.
+ */
+const pairsFor = async (round, teams) =>
+  (await isFirstRound(round))
+    ? resolvePairs(
+        FIXED_SCHOOL_PAIRS,
+        teams.map((t) => ({ group_id: t.group_id, school_name: t.group?.name ?? null })),
+      )
+    : [];
+
+/**
+ * Where each team of a layout filled from the standings came from
+ * ({team_id: {round, round_name, pool, rank}}), kept with the draw so the
+ * dialog can show it again. Anything else is dropped.
+ */
+const cleanSources = (sources) => {
+  if (!sources || typeof sources !== "object" || Array.isArray(sources)) return null;
+  const out = {};
+  for (const [teamId, src] of Object.entries(sources).slice(0, 500)) {
+    if (!/^\d+$/.test(teamId) || !src || typeof src !== "object") continue;
+    const rank = Number(src.rank);
+    const round = Number(src.round);
+    if (!Number.isInteger(rank) || !Number.isInteger(round)) continue;
+    out[teamId] = {
+      round,
+      round_name: String(src.round_name ?? "").slice(0, 120),
+      pool: String(src.pool ?? "").slice(0, 16),
+      rank,
+    };
+  }
+  return out;
+};
 
 /**
  * The draw of a round ("bốc thăm chia bảng"), superadmin only (mounted behind
@@ -151,7 +195,9 @@ const getDraw = async (req, res) => {
  * more teams than there are pools. The fixed school pairs (FIXED_SCHOOL_PAIRS,
  * not settable by the client) are hard too: "together" schools always share
  * their pools, "apart" schools never meet; impossible pairs answer 400. The
- * pairs applied are echoed as `school_pairs` (school = group id).
+ * pairs applied are echoed as `school_pairs` (school = group id). They only
+ * apply in the FIRST round of the tournament (isFirstRound); later rounds draw
+ * without them.
  *
  * Stores nothing: the admin looks, re-draws if needed, then PUTs the result.
  */
@@ -184,7 +230,7 @@ const previewDraw = async (req, res) => {
         .status(400)
         .json({ message: "school_rule must be one of ignore, spread, separate" });
     }
-    const pairs = pairsFor(loaded.teams);
+    const pairs = await pairsFor(round, loaded.teams);
     let result;
     try {
       result = drawPools({
@@ -255,7 +301,7 @@ const saveDraw = async (req, res) => {
         .status(400)
         .json({ message: "meta.school_rule must be one of ignore, spread, separate" });
     }
-    const pairs = pairsFor(loaded.teams);
+    const pairs = await pairsFor(round, loaded.teams);
     if (pairs.length) {
       const schoolName = new Map(
         loaded.teams.filter((t) => t.group).map((t) => [String(t.group_id), t.group.name]),
@@ -315,6 +361,12 @@ const saveDraw = async (req, res) => {
         ? meta.seeded_team_ids.map(Number)
         : [],
       school_pairs: pairsForJson(pairs),
+      // "advance": filled from the standings of earlier rounds (the UI's
+      // "Xếp theo kết quả"), with each team's source; "draw" otherwise.
+      mode: meta.mode === "advance" ? "advance" : "draw",
+      ...(meta.mode === "advance"
+        ? { format: String(meta.format ?? "").slice(0, 64) || null, sources: cleanSources(meta.sources) }
+        : {}),
       edited: !!meta.edited,
       drawn_at_sec: Math.floor(Date.now() / 1000),
       drawn_by: req.auth?.id ?? null,

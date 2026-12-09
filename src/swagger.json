@@ -97,6 +97,34 @@
         }
       }
     },
+    "/question/time": {
+      "get": {
+        "summary": "Server clock (for clock-offset checks)",
+        "description": "The server's current time. Clients estimate their clock offset as epoch_ms - (sent + received) / 2, keeping the sample with the shortest round trip. team-manager and the game engine share this clock.",
+        "tags": [
+          "Question"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successfully",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "string",
+                  "format": "date-time",
+                  "example": "2026-12-09T06:30:00.123Z"
+                },
+                "epoch_ms": {
+                  "type": "integer",
+                  "example": 1796797800123
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/question/{id}": {
       "get": {
         "summary": "Get a question",
@@ -1655,7 +1683,7 @@
                 },
                 "meta": {
                   "type": "object",
-                  "description": "The preview's {seed, school_rule, spread_schools, seeded_team_ids}, plus edited: true after a hand edit. Under school_rule separate, a layout with two teams of one school in a pool is refused (400); so is a layout that breaks one of the fixed school pairs, re-resolved from the layout's teams (400 with `violations`)"
+                  "description": "The preview's {seed, school_rule, spread_schools, seeded_team_ids}, plus edited: true after a hand edit. Under school_rule separate, a layout with two teams of one school in a pool is refused (400); so is a layout that breaks one of the fixed school pairs, re-resolved from the layout's teams (400 with `violations`); the pairs only apply in the tournament's first round. `mode: \"advance\"` (a layout filled from earlier rounds' results) stores `format` and `sources` ({team_id: {round, round_name, pool, rank}}) too"
                 }
               }
             }
@@ -1715,7 +1743,7 @@
     "/round/{id}/draw/preview": {
       "post": {
         "summary": "Draw the teams into pools without storing anything (SUPERADMIN ONLY)",
-        "description": "Seeded and deterministic (lib/draw.js): pool sizes differ by at most one, seeded teams are spread one per pool first, and with spread_schools teams of the same school (group) are kept apart where possible. The organiser's fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS, by school name: IUH always meets PTIT; UET never meets IUH or PTIT; not settable by the client; a pair applies only when both schools are in the draw) are hard: \"together\" schools always share their pools (their teams are paired at random into blocks, so both must draw the same number of teams), \"apart\" schools never meet. The pairs applied are echoed as `school_pairs`; with pairs the result is presented like a plain draw: each pool's teams in random order (seeded first) and `order` round by round (slot 1 of every pool, then slot 2...), so the paired schools are not revealed first. Without applicable pairs the same seed gives the same pools as before they existed. Without `seed` the server picks one and returns it.",
+        "description": "Seeded and deterministic (lib/draw.js): pool sizes differ by at most one, seeded teams are spread one per pool first, and with spread_schools teams of the same school (group) are kept apart where possible. The organiser's fixed school pairs (lib/draw.js FIXED_SCHOOL_PAIRS, by school name: IUH always meets PTIT; UET never meets IUH or PTIT; not settable by the client; only in the tournament's FIRST round, and only when both schools are in the draw) are hard: \"together\" schools always share their pools (their teams are paired at random into blocks, so both must draw the same number of teams), \"apart\" schools never meet. The pairs applied are echoed as `school_pairs`; with pairs the result is presented like a plain draw: each pool's teams in random order (seeded first) and `order` round by round (slot 1 of every pool, then slot 2...), so the paired schools are not revealed first. Without applicable pairs the same seed gives the same pools as before they existed. Without `seed` the server picks one and returns it.",
         "tags": [
           "Draw"
         ],
@@ -2191,7 +2219,7 @@
         },
         "meta": {
           "type": "object",
-          "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, school_pairs, edited, drawn_at_sec, drawn_by}; null when never drawn"
+          "description": "{seed, pool_count, school_rule, spread_schools, seeded_team_ids, school_pairs, mode (draw | advance), format?, sources?, edited, drawn_at_sec, drawn_by}; null when never drawn"
         },
         "pools": {
           "type": "array",

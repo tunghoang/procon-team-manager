@@ -1321,9 +1321,16 @@ const createQuestionsFromBank = async (req, res) => {
   }
 };
 
+// The server clock, for the browser's offset estimate (procon-react
+// utils/server-clock.js). epoch_ms is the same instant as a number, so the
+// client does not depend on Date parsing. team-manager and the game engine run
+// on the same host, so this is also the engine's clock.
 const getTime = (req, res) => {
+  const now = Date.now();
+  res.set("Cache-Control", "no-store");
   return res.status(200).json({
-    time: new Date(),
+    time: new Date(now),
+    epoch_ms: now,
   });
 };
 
