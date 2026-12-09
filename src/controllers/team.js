@@ -6,6 +6,7 @@ const useController = require("../lib/useController");
 const { getFilter } = require("../lib/common");
 const { isSuperAdmin, isManager, managerGroupId } = require("../lib/scope");
 const { groupMoveConflict } = require("../lib/groupRoster");
+const { checkBootstrapPassword, setBootstrapPassword } = require("../lib/adminPassword");
 const {
   DEFAULT_PASSWORD_LENGTH,
   credentialsCsv,
@@ -13,6 +14,9 @@ const {
   planBulkTeams,
 } = require("../lib/teamBulk");
 const { get, update, create, remove } = useController(Team);
+
+// How long a sign-in token lives (every account, the bootstrap admin too).
+const TOKEN_TTL = "7d";
 
 const filterField = {
   match_id: {
@@ -157,11 +161,13 @@ const signin = async (req, res) => {
   const { account, password } = req.body;
   const bootstrapAccount = process.env.BOOTSTRAP_ADMIN_ACCOUNT;
   const bootstrapPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+  // The bootstrap admin: the environment password, or the one it was changed
+  // to in the UI (lib/adminPassword.js).
   if (
     bootstrapAccount &&
     bootstrapPassword &&
     account === bootstrapAccount &&
-    password === bootstrapPassword
+    (await checkBootstrapPassword(password).catch(() => false))
   ) {
     const token = jwt.sign(
       {
@@ -172,7 +178,7 @@ const signin = async (req, res) => {
       process.env.JWT_SECRET_KEY,
       {
         algorithm: "HS256",
-        expiresIn: "2d",
+        expiresIn: TOKEN_TTL,
       },
     );
     return res.status(200).json({
@@ -204,7 +210,7 @@ const signin = async (req, res) => {
     const payload = tokenPayload(team);
     const token = jwt.sign(payload, process.env.JWT_SECRET_KEY, {
       algorithm: "HS256",
-      expiresIn: "2d",
+      expiresIn: TOKEN_TTL,
     });
 
     return res.status(200).json({
@@ -378,29 +384,40 @@ const bulkCreateTeams = async (req, res) => {
  *
  * The current password is required. Without it a token alone was enough to
  * change the password it authenticates -- so a token picked up anywhere (it
- * lives for two days, and the same token administers the game service) could
+ * lives for seven days, and the same token administers the game service) could
  * be turned into permanent ownership of the account, locking the real team out
  * mid-contest. Proving the current password is what makes the token
  * insufficient.
+ *
+ * The bootstrap admin (id 0, no row) changes ITS password here too: the new one
+ * is stored as an override of BOOTSTRAP_ADMIN_PASSWORD (lib/adminPassword.js),
+ * and editing that variable in .env later brings the environment password back.
  */
 const changePassword = async (req, res) => {
   try {
-    // The bootstrap admin is an env-var login with no row (see signin), so
-    // there is nothing here to change.
-    if (Number(req.auth.id) === 0) {
-      return res.status(400).json({
-        message:
-          "bootstrap admin password is set by environment " +
-          "(BOOTSTRAP_ADMIN_PASSWORD); create a real admin account to change a password here",
-      });
-    }
-
     const { current_password: currentPassword, password } = req.body || {};
     if (!password) {
       return res.status(400).json({ message: "password is required" });
     }
     if (!currentPassword) {
       return res.status(400).json({ message: "current_password is required" });
+    }
+
+    // The bootstrap admin is an env-var login with no row (see signin).
+    if (Number(req.auth.id) === 0) {
+      if (!process.env.BOOTSTRAP_ADMIN_PASSWORD) {
+        return res.status(400).json({ message: "no bootstrap admin is configured" });
+      }
+      if (String(password).length < 8) {
+        return res
+          .status(400)
+          .json({ message: "the admin password must be at least 8 characters" });
+      }
+      if (!(await checkBootstrapPassword(String(currentPassword)))) {
+        return res.status(400).json({ message: "current_password is incorrect" });
+      }
+      await setBootstrapPassword(String(password));
+      return res.status(200).json({ id: 0 });
     }
 
     const team = await Team.findByPk(req.auth.id);

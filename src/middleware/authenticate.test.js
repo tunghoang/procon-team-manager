@@ -12,7 +12,7 @@
  *      administers the game service);
  *   3. the role is read from the ACCOUNT ROW on every request, so demoting or
  *      moving a group manager takes effect at once rather than whenever its
- *      2-day token happens to expire.
+ *      7-day token happens to expire.
  *
  * The bootstrap admin (id 0, no row) must keep working throughout.
  */

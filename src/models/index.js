@@ -9,6 +9,7 @@ const OptimalAnswer = require("./optimal_answer");
 const Group = require("./group");
 const QuestionBank = require("./question_bank");
 const RoundPool = require("./round_pool");
+const AppSetting = require("./app_setting");
 
 // Groups (schools). Deleting a group orphans its accounts and matches back to
 // "no group" rather than deleting them -- the accounts are real teams.
@@ -257,4 +258,5 @@ module.exports = {
   Group,
   QuestionBank,
   RoundPool,
+  AppSetting,
 };

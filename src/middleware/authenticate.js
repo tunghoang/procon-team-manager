@@ -39,7 +39,7 @@ const tokenOf = (req) => req.headers["x-access-token"] || req.get("Authorization
  * There is NO `status` column on `team` today (models/team.js), so this is
  * inert: `team.status` is undefined and nothing is ever rejected. It is wired
  * up here so that adding the column is all it takes to make a suspension
- * effective immediately, rather than after the offender's 2-day token expires.
+ * effective immediately, rather than after the offender's 7-day token expires.
  */
 const SUSPENDED_STATUSES = new Set([
   "suspended",
@@ -69,7 +69,7 @@ const isSuspended = (team) => {
 /**
  * Verify the token, then RE-READ the account and refresh its role off the DB.
  *
- * The JWT lives for two days and used to be the only source of `is_admin`,
+ * The JWT lives for seven days and used to be the only source of `is_admin`,
  * `group_id` and `group_role`, so demoting a group manager, moving it to
  * another group or deleting nothing but its rights left its existing token
  * fully powerful until it expired -- with no way to revoke it. The row is the

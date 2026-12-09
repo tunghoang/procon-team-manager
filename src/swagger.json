@@ -918,7 +918,7 @@
     "/team/password": {
       "put": {
         "summary": "Change your own password",
-        "description": "The current password must be supplied: a token alone is not enough to take over the account it authenticates. The bootstrap admin (id 0) has no row and is refused with 400.",
+        "description": "The current password must be supplied: a token alone is not enough to take over the account it authenticates. The bootstrap admin (id 0, no row) changes its password here too: the new one (at least 8 characters) is stored hashed in app_setting as an override of BOOTSTRAP_ADMIN_PASSWORD, and stops working if BOOTSTRAP_ADMIN_PASSWORD is later changed in the environment (the recovery path). Existing tokens stay valid until they expire.",
         "parameters": [
           {
             "name": "body",
@@ -957,7 +957,7 @@
             }
           },
           "400": {
-            "description": "current_password missing or incorrect, password missing, or the caller is the bootstrap admin"
+            "description": "current_password missing or incorrect, password missing, or (bootstrap admin) the new password is shorter than 8 characters"
           },
           "401": {
             "description": "Unauthorized"
@@ -1066,7 +1066,7 @@
     "/team/signin": {
       "post": {
         "summary": "Sign in",
-        "description": "An unknown account and a wrong password answer identically (401 \"Invalid credentials\"), so the endpoint cannot be used to enumerate account names.",
+        "description": "An unknown account and a wrong password answer identically (401 \"Invalid credentials\"), so the endpoint cannot be used to enumerate account names. The token (HS256 JWT) is valid for 7 days. The bootstrap admin signs in with BOOTSTRAP_ADMIN_PASSWORD, or with the password it changed to via PUT /team/password.",
         "parameters": [
           {
             "name": "body",
