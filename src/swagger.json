@@ -1532,7 +1532,7 @@
     "/question/from-bank": {
       "post": {
         "summary": "Create a match's questions from bank boards (SUPERADMIN ONLY)",
-        "description": "Picks `bank_ids` (in that order) or `count` boards of `difficulty` (unused first, oldest first), names them name_prefix + (name_start, name_start+1, ...) unless `names` is given, and schedules them back to back: each agent-kind window opens `gap_seconds` after the previous game's last day. Creation is POST /question/bulk-create's all-or-nothing path; boards are marked used only on success.",
+        "description": "Picks `bank_ids` (in that order) or `count` boards of `difficulty` (unused first, oldest first), names them name_prefix + (name_start, name_start+1, ...) unless `names` is given, and schedules them back to back: each agent-kind window opens `gap_seconds` after the previous game's last day. Creation is POST /question/bulk-create's all-or-nothing path; boards are marked used only on success. Schedule anchor: `opensAt` (epoch seconds) = when the FIRST question's agent-kind window opens; Day 1 is one window later (`selection_seconds` when given, else the board's own). The older `startsAt` (Day 1 of the first question) is still accepted. Each `schedule` row carries `opensAt` and `startsAt`.",
         "tags": [
           "Question"
         ],

@@ -46,6 +46,7 @@ const {
   batchNames,
   boardForQuestion,
   chainStartTimes,
+  selectionSecondsOf,
   startLayoutOf,
 } = require("../lib/bank");
 
@@ -1237,10 +1238,22 @@ const createQuestionsFromBank = async (req, res) => {
     if (!body.match_id) {
       return res.status(400).json({ message: "match_id is required" });
     }
-    const startsAt = Number(body.startsAt);
-    if (!Number.isFinite(startsAt) || startsAt <= 0) {
+    // The schedule's anchor: `opensAt` = when the FIRST question's agent-kind
+    // window opens (what an organiser thinks of as "the question starts"), or
+    // the older `startsAt` = Day 1 of the first question. One is required.
+    const opensAt = body.opensAt === undefined || body.opensAt === null || body.opensAt === ""
+      ? null
+      : Number(body.opensAt);
+    let startsAt = Number(body.startsAt);
+    if (opensAt !== null) {
+      if (!Number.isFinite(opensAt) || opensAt <= 0) {
+        return res.status(400).json({ message: "opensAt must be epoch seconds" });
+      }
+    } else if (!Number.isFinite(startsAt) || startsAt <= 0) {
       return res.status(400).json({
-        message: "startsAt (epoch seconds, Day 1 of the first question) is required",
+        message:
+          "opensAt (epoch seconds, the first question's agent-kind window) " +
+          "or startsAt (Day 1 of the first question) is required",
       });
     }
     let selection = null;
@@ -1296,6 +1309,11 @@ const createQuestionsFromBank = async (req, res) => {
       names = batchNames(rows.length, body.name_prefix ? String(body.name_prefix) : "", start);
     }
 
+    // Day 1 of the first question = its window opening + the window length
+    // (the override when given, else that board's own).
+    if (opensAt !== null) {
+      startsAt = opensAt + (selection !== null ? selection : selectionSecondsOf(boards[0]));
+    }
     const starts = chainStartTimes(boards, startsAt, body.gap_seconds, selection);
     const merged = rows.map((row, i) =>
       stripCreateOnlyFields({
@@ -1321,6 +1339,8 @@ const createQuestionsFromBank = async (req, res) => {
         name: question.name,
         bank_id: rows[i].id,
         startsAt: starts[i],
+        // When this question's agent-kind window opens (its "start").
+        opensAt: starts[i] - (selection !== null ? selection : selectionSecondsOf(boards[i])),
       }));
     }
     return res.status(status).json(out);
